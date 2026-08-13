@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 1 — The Three Buckets</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="masthead">
+	<p class="eyebrow">Lesson 1 · Next.js 16 Cache Components</p>
+	<h1>The Three Buckets</h1>
+	<p class="subtitle">Before you can cache anything well, you have to triage. Every async read
+	in a route belongs to exactly one of three buckets — and the bucket decides the API.</p>
+</header>
+
+<h2 id="the-one-idea">The one idea</h2>
+
+<p>Under the old App Router model, "dynamic" was <strong>contagious upward</strong>. One
+<code>cookies()</code> call anywhere in the tree opted the whole route out of static rendering.
+That is why your Superstack catch-all route
+(<code>next/src/app/[[...uri]]/page.tsx</code>) reads <code>cookies()</code> and
+<code>draftMode()</code> at the top and then leans on <code>export const revalidate = 3600</code>
+to claw performance back: under that model, the page was all-or-nothing.</p>
+
+<p>Cache Components ends the contagion. A route is no longer static <em>or</em> dynamic — it is a
+prerendered <strong>static shell</strong> with <strong>dynamic holes</strong> punched in it. Your
+job as the author is simply to declare, for each async read, which kind of thing it is. Next.js
+does the rest, and — this is the part that changes how it feels to work — it will
+<strong>error at you</strong> if you leave one undeclared.</p>
+
+<div class="bucket-grid">
+	<div class="bucket bucket--cached">
+		<h4>'use cache'</h4>
+		<p>Same answer for everyone, for some period of time.</p>
+		<p class="tell">Tell: could you compute this at build time and still be right? →
+		It joins the shell.</p>
+	</div>
+	<div class="bucket bucket--runtime">
+		<h4>&lt;Suspense&gt;</h4>
+		<p>Needs the actual request: cookies, headers, searchParams, unknown params.</p>
+		<p class="tell">Tell: the answer differs per visitor. → Its fallback ships in the shell;
+		the content streams.</p>
+	</div>
+	<div class="bucket bucket--predictable">
+		<h4>(nothing)</h4>
+		<p>Predictable work: imports, pure computation, synchronous file reads.</p>
+		<p class="tell">Tell: same result every single time it runs. → Prerendered
+		automatically, no directive needed.</p>
+	</div>
+</div>
+
+<p>That is the whole triage. Bucket one is <code>use cache</code>. Bucket two is a
+<code>&lt;Suspense&gt;</code> boundary. Bucket three needs nothing at all — and reaching for an
+API there is the most common form of over-engineering in this model.</p>
+
+<h2>Two corrections you will need</h2>
+
+<h3><code>&lt;Suspense&gt;</code> does not make something dynamic</h3>
+
+<p>It is a <em>container</em>, not a switch. It marks where a fallback goes if the content can't
+finish during prerendering. A synchronous component wrapped in Suspense still gets prerendered.
+Wrapping something in Suspense is how you say <em>"this part may arrive late, and here's what to
+show meanwhile"</em> — nothing more.
+<a href="https://nextjs.org/docs/app/getting-started/caching#streaming-uncached-data">(docs)</a></p>
+
+<h3>The deeper the <code>await</code>, the bigger the shell</h3>
+
+<p>This is the structural habit the model rewards. Awaiting at the top of a layout drags the whole
+subtree out of the shell; awaiting deep in the tree costs you only that leaf. Note that the layout
+below is <em>not</em> <code>async</code> — it passes the promise down instead of awaiting it:</p>
+
+<pre><span class="fn">app/shop/[slug]/layout.tsx — from the Next.js docs</span><code><span class="cm">// Not async: this layout never awaits params</span>
+export default function Layout({ children, params }: LayoutProps&lt;'/shop/[slug]'&gt;) {
+  return (
+    &lt;div&gt;
+      &lt;Sidebar /&gt;
+      <span class="hl">&lt;Suspense fallback={&lt;h1&gt;Loading...&lt;/h1&gt;}&gt;</span>
+        {params.then(({ slug }) =&gt; &lt;SlugHeading slug={slug} /&gt;)}
+      <span class="hl">&lt;/Suspense&gt;</span>
+      {children}
+    &lt;/div&gt;
+  )
+}</code></pre>
+
+<p><code>&lt;Sidebar /&gt;</code>, <code>{children}</code> and the fallback are all in the shell.
+Only the heading streams.
+<a href="https://nextjs.org/docs/app/getting-started/caching#maximizing-the-static-shell">(docs)</a></p>
+
+<div class="note">
+	<span class="label">Worth knowing now</span>
+	Bucket one and bucket two are not mutually exclusive at the same spot in the tree. The standard
+	move for per-visitor data is: read the runtime value <em>outside</em> the cache (inside a
+	Suspense boundary), then pass it as an argument <em>into</em> a cached function. That is
+	Lesson 3's territory — but if you spot it in the docs before then, that's the pattern.
+</div>
+
+<h2>Practice: triage six reads from Superstack</h2>
+
+<div class="quiz" data-quiz>
+	<p class="quiz-intro">Each one is a real (or realistic) read from
+	<code>next/src</code>. Pick the bucket. One attempt each — commit to an answer before you
+	click, the guessing is where the learning is lost.</p>
+
+	<ol class="quiz-questions" style="list-style:none;padding:0;margin:0">
+
+		<li class="quiz-q" data-answer="cache">
+			<div class="quiz-prompt">
+				<code>getAllURIs()</code> — queries WPGraphQL for every published node's URI, to
+				feed <code>generateStaticParams</code>. Identical for every visitor; changes when
+				an editor publishes.
+			</div>
+			<div class="quiz-options">
+				<button data-opt="cache">Cache it</button>
+				<button data-opt="stream">Stream it</button>
+				<button data-opt="leave">Leave it</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Cache it.</strong> Same answer for everyone, stable between publishes —
+				textbook bucket one. It wants a long <code>cacheLife</code> plus a
+				<code>cacheTag</code> that the WordPress publish hook can invalidate, rather than
+				a timer.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="stream">
+			<div class="quiz-prompt">
+				A theme preference read from a cookie in the page shell:
+				<pre><code>const theme = (await cookies()).get('theme')?.value ?? 'light'</code></pre>
+			</div>
+			<div class="quiz-options">
+				<button data-opt="cache">Cache it</button>
+				<button data-opt="stream">Stream it</button>
+				<button data-opt="leave">Leave it</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Stream it.</strong> <code>cookies()</code> is a runtime API — calling it
+				inside <code>use cache</code> throws
+				<code>next-request-in-use-cache</code>. Wrap the component that reads it in
+				<code>&lt;Suspense&gt;</code>. The rest of the page still prerenders; only this
+				subtree becomes a hole.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="leave">
+			<div class="quiz-prompt">
+				<code>getWpUriFromNextPath(uriSegments)</code> — a pure synchronous function that
+				rewrites Next.js path segments into the URI shape WPGraphQL expects. No I/O.
+			</div>
+			<div class="quiz-options">
+				<button data-opt="cache">Cache it</button>
+				<button data-opt="stream">Stream it</button>
+				<button data-opt="leave">Leave it</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Leave it.</strong> Pure computation is predictable, so it completes during
+				prerendering on its own. Adding <code>use cache</code> here buys nothing and costs
+				a serialization round-trip — string manipulation is cheaper than a cache lookup.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="stream">
+			<div class="quiz-prompt">
+				A search page that reads the query from the URL:
+				<pre><code>const { q } = await searchParams
+const results = await search(q)</code></pre>
+			</div>
+			<div class="quiz-options">
+				<button data-opt="cache">Cache it</button>
+				<button data-opt="stream">Stream it</button>
+				<button data-opt="leave">Leave it</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Stream it.</strong> <code>searchParams</code> is runtime data, so the
+				component reading it sits behind <code>&lt;Suspense&gt;</code>. Note the split
+				though: <code>search(q)</code> itself takes a plain string, so <em>it</em> can be
+				a cached function. Runtime read outside, cached call inside.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="cache">
+			<div class="quiz-prompt">
+				The site footer menu, fetched from WPGraphQL in the root layout. Editors change it
+				a few times a year.
+			</div>
+			<div class="quiz-options">
+				<button data-opt="cache">Cache it</button>
+				<button data-opt="stream">Stream it</button>
+				<button data-opt="leave">Leave it</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Cache it.</strong> Rarely-changing, shared, CMS-sourced content is the
+				ideal case for <code>cacheLife('max')</code> + a tag: keep it in the static shell
+				essentially forever and let the CMS webhook invalidate it, instead of re-querying
+				WordPress on a timer for content that hasn't moved.
+				<a href="https://nextjs.org/docs/app/getting-started/revalidating#what-should-i-cache">(docs)</a>
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="leave">
+			<div class="quiz-prompt">
+				<pre><code>import configs from '@/configs.json'</code></pre>
+				…then rendering <code>configs.siteName</code> in a header component.
+			</div>
+			<div class="quiz-options">
+				<button data-opt="cache">Cache it</button>
+				<button data-opt="stream">Stream it</button>
+				<button data-opt="leave">Leave it</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Leave it.</strong> A module import is resolved at build time — it is
+				already in the shell. The related trap is doing the same thing with
+				<code>await readFile()</code> <em>inside</em> a component, which Next treats as
+				uncached data and demands you handle; read it at module scope instead.
+			</div>
+		</li>
+
+	</ol>
+	<div class="quiz-score"></div>
+</div>
+
+<div class="recall">
+	<h3>Retrieval, no peeking</h3>
+	<p>Close this page in your head for a moment and answer out loud: <em>what are the three
+	buckets, what API does each one use, and what is the one-line tell that puts a read in
+	each?</em></p>
+	<details>
+		<summary>Check yourself</summary>
+		<p><strong>Cached</strong> — <code>'use cache'</code> — same answer for everyone for a
+		while; joins the static shell.<br>
+		<strong>Runtime</strong> — <code>&lt;Suspense&gt;</code> — needs the real request; its
+		fallback joins the shell and the content streams.<br>
+		<strong>Predictable</strong> — nothing at all — same result every run; prerendered
+		automatically.</p>
+		<p>If you reached for a fourth bucket, or hesitated on the third, re-read
+		<a href="#the-one-idea">"The one idea"</a> above before Lesson 2.</p>
+	</details>
+</div>
+
+<footer class="lesson-footer">
+	<h3>Read this next (primary source)</h3>
+	<p><a href="https://nextjs.org/docs/app/getting-started/caching">Next.js Docs — Caching</a>.
+	Read as far as <em>"Maximizing the static shell"</em> and stop. It is the highest-trust
+	statement of everything above, and the section headings map onto the three buckets almost
+	one to one.</p>
+
+	<h3>In this workspace</h3>
+	<ul>
+		<li><a href="../reference/glossary.html">Reference — Glossary</a>: static shell, App Shell,
+		dynamic hole, RSC payload, stale/revalidate/expire.</li>
+		<li><a href="../MISSION.md">Mission</a> — why we're doing this at all.</li>
+		<li><a href="../RESOURCES.md">Resources</a> — the trusted sources behind these lessons.</li>
+	</ul>
+
+	<h3>Coming next</h3>
+	<p>Lesson 2 turns the first bucket into working code: writing <code>use cache</code> on
+	Superstack's WPGraphQL read layer, and the non-obvious rule about <em>cache keys</em> — that
+	variables captured from an enclosing scope silently become part of the key.</p>
+
+	<div class="ask-teacher">
+		<strong>Your teacher is one message away.</strong> If any of the six triage questions felt
+		like a coin flip, say so — that's the signal for where Lesson 2 should start. Ask me to
+		re-explain anything, or throw a real component from <code>next/src</code> at me and we'll
+		triage it together.
+	</div>
+</footer>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

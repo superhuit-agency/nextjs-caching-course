@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 3 — Tags That Match WordPress</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="masthead">
+	<p class="eyebrow">Lesson 3 · Next.js 16 Cache Components</p>
+	<h1>Tags That Match WordPress</h1>
+	<p class="subtitle">An editor hits Publish. Something has to tell Next.js which cache entries
+	just became lies. The whole problem is that WordPress and Next.js don't agree on what to
+	call things.</p>
+</header>
+
+<h2>The one idea</h2>
+
+<p>You can cache forever if you can invalidate precisely. That's why the recommended shape for
+CMS content is <code>cacheLife('max')</code> plus a <code>cacheTag</code> — don't re-query
+WordPress on a timer for content that hasn't moved; let WordPress say when it moves.
+<a href="https://nextjs.org/docs/app/getting-started/revalidating#what-should-i-cache">(docs)</a></p>
+
+<p>Which turns the entire problem into <strong>naming</strong>. And there is one specific naming
+mismatch at the heart of headless WordPress:</p>
+
+<div class="note">
+	<span class="label">The mismatch</span>
+	The <code>save_post</code> hook knows a <strong>post ID</strong>. It does not reliably know the
+	URI — the slug may have just changed, the old URI may now be a redirect, and a translated node
+	has a different URI per language. Your cached function, meanwhile, was called
+	<em>with a URI</em> and never saw an ID.
+</div>
+
+<h2>The move: tag after fetching, not before</h2>
+
+<p><code>cacheTag</code> is called <em>inside</em> the cached scope, which means you may call it
+<strong>after the await</strong> — using the data you just fetched. The docs show exactly this
+under "Creating tags from external data":</p>
+
+<pre><span class="fn">from the Next.js docs</span><code>async function getBookingsData() {
+  'use cache'
+  const data = await fetch(`/api/bookings?type=${encodeURIComponent(type)}`)
+  <span class="hl">cacheTag('bookings-data', data.id)</span>
+  return data
+}</code></pre>
+
+<p>That closes the gap. You look the node up by URI, and then tag the entry with the
+<strong>ID WordPress will send you</strong>. The lookup key and the invalidation key no longer
+have to be the same thing.</p>
+
+<pre><span class="fn">Superstack — the shape to aim for</span><code>import { cacheLife, cacheTag } from 'next/cache'
+
+export async function getPublicNode(uri: string, lang: string | null, routePage = 1) {
+  'use cache'
+  cacheLife('max')                <span class="cm">// never expire on a timer…</span>
+
+  const node = await fetchNode({ uri, lang, routePage })
+  if (!node) {
+    cacheLife('minutes')          <span class="cm">// …except 404s, which may become real pages</span>
+    cacheTag('nodes')
+    return null
+  }
+
+  <span class="hl">cacheTag(`node:${node.databaseId}`, 'nodes')</span>
+  return node
+}</code></pre>
+
+<p><code>node:123</code> is the precise hit. <code>nodes</code> is the escape hatch for "something
+structural changed, drop it all." Tags are cheap: one call takes up to 128 of them, 256 characters
+each, and applying the same tag twice is a no-op.
+<a href="https://nextjs.org/docs/app/api-reference/functions/cacheTag#good-to-know">(docs)</a></p>
+
+<h3 id="apply-vs-fire">Applying a tag ≠ firing a tag</h3>
+
+<p>Notice what is <em>not</em> on that entry: <code>type:post</code>. This is the distinction the
+whole scheme rests on, and it is easy to get backwards.</p>
+
+<div class="bucket-grid">
+	<div class="bucket bucket--cached">
+		<h4>cacheTag(…)</h4>
+		<p>Declares <strong>what this entry depends on</strong>.</p>
+		<p class="tell">Read it as: "invalidate me when any of these change."</p>
+	</div>
+	<div class="bucket bucket--runtime">
+		<h4>revalidateTag(…)</h4>
+		<p>Announces <strong>what just changed</strong>.</p>
+		<p class="tell">Read it as: "these things moved — whoever depended on them is now stale."</p>
+	</div>
+</div>
+
+<p>Invalidation is the <em>intersection</em> of the two. So a tag you apply too widely is
+expensive: put <code>type:post</code> on all 500 single-post entries and one typo fix drops all
+500 of them, to correct one archive. A single post page doesn't depend on the post collection —
+it depends on <em>one post</em>. The archive is the thing that depends on the collection, so the
+collection tag belongs there and nowhere else.</p>
+
+<table>
+<thead><tr><th style="width:14rem">Cached read</th><th>Tags it applies</th><th>Because it depends on…</th></tr></thead>
+<tbody>
+<tr><td>single node, by URI</td><td><code>node:123</code>, <code>nodes</code></td>
+	<td>exactly one post</td></tr>
+<tr><td>archive / listing / feed</td><td><code>type:post</code>, <code>nodes</code></td>
+	<td>the whole collection — any post appearing, vanishing, or being retitled changes it</td></tr>
+<tr><td>menu</td><td><code>menu:primary</code>, <code>nodes</code></td>
+	<td>the menu structure</td></tr>
+</tbody>
+</table>
+
+<p>The webhook then fires <strong>both</strong> <code>node:123</code> and <code>type:post</code> on
+a save. The first hits one page; the second hits the listings. No other single post is touched.</p>
+
+<div class="note">
+	<span class="label">The honest exception</span>
+	If a single-post template renders <em>related posts</em>, <em>next/previous</em>, or a "more
+	from this author" rail, then it genuinely does depend on the collection, and
+	<code>type:post</code> belongs on it after all — with the fan-out as the accepted price. The
+	cheaper alternative is to cache that rail as its <em>own</em> nested cached function carrying
+	<code>type:post</code>, so only the rail is invalidated and the article body stays cached.
+</div>
+
+<h2>Rewriting the route handler you already have</h2>
+
+<p><code>next/src/app/api/revalidate/route.ts</code> today does two things that Cache Components
+changes:</p>
+
+<pre><span class="fn">next/src/app/api/revalidate/route.ts — today</span><code>revalidatePath(path); <span class="cm">// Only purges the cache</span>
+
+const nextUrl = process.env.NEXT_URL || request.nextUrl.origin;
+<span class="hl">await fetch(`${nextUrl}${path}`);</span> <span class="cm">// simulate the 1st request to warm the cache</span></code></pre>
+
+<p><strong>First</strong>, it's path-based, so WordPress has to compute a Next.js path — the exact
+translation the ID-tag trick above removes. <strong>Second</strong>, that self-fetch exists
+because the old purge left the next visitor with a blocking cache miss. Under the two-argument
+form, that's no longer how it behaves:</p>
+
+<pre><span class="fn">the tag-based replacement</span><code>import { revalidateTag } from 'next/cache'
+
+export async function POST(request: NextRequest) {
+  if (request.headers.get('x-revalidate-secret') !== process.env.REVALIDATE_SECRET) {
+    return Response.json({ message: 'Invalid request' }, { status: 401 })
+  }
+
+  const { postId, postType } = await request.json()
+
+  <span class="hl">revalidateTag(`node:${postId}`, 'max')</span>
+  <span class="hl">revalidateTag(`type:${postType}`, 'max')</span>
+
+  return Response.json({ revalidated: true, now: Date.now() })
+}</code></pre>
+
+<p>The second argument is the whole story. <code>'max'</code> gives stale-while-revalidate: the
+entry is <em>marked stale</em>, the next visitor is served the old copy instantly, and the refresh
+runs behind them. Nobody waits, so nothing needs warming. The old single-argument form
+<code>revalidateTag(tag)</code> expired immediately and forced a blocking miss — and
+<strong>it is now deprecated</strong>.
+<a href="https://nextjs.org/docs/app/api-reference/functions/revalidateTag#revalidation-behavior">(docs)</a></p>
+
+<p>It also means invalidation is <em>lazy</em>: marking a tag stale does not stampede your
+WordPress instance with a thousand simultaneous rebuilds. Fresh data is fetched only when a page
+carrying that tag is next visited — which is precisely what you want when an editor bulk-updates
+200 posts.</p>
+
+<h3>Which invalidation function, though?</h3>
+
+<table>
+<thead><tr><th style="width:9rem">Function</th><th>Callable from</th><th>Behaviour</th></tr></thead>
+<tbody>
+<tr><td><code>revalidateTag</code></td><td>Server Actions <strong>and</strong> Route Handlers</td>
+	<td>Stale-while-revalidate. <strong>The one a webhook uses</strong> — a Route Handler is your
+	only option for an external caller.</td></tr>
+<tr><td><code>updateTag</code></td><td>Server Actions only</td>
+	<td>Immediate expiry, for read-your-own-writes — the user who submitted the form must see
+	their change.</td></tr>
+<tr><td><code>revalidatePath</code></td><td>Server Actions and Route Handlers</td>
+	<td>Invalidates a route path. Blunter; keep it for "the whole site changed."</td></tr>
+</tbody>
+</table>
+
+<div class="note">
+	<span class="label">Escape hatch</span>
+	If an external system genuinely needs immediate expiry rather than SWR, the documented form is
+	<code>revalidateTag(tag, { expire: 0 })</code>. For a WordPress publish, you almost never want
+	this — a few seconds of staleness costs nothing next to a blocking rebuild.
+</div>
+
+<h2>Practice: design decisions, not syntax</h2>
+
+<div class="quiz" data-quiz>
+	<p class="quiz-intro">Six calls you will actually have to make while wiring this up.</p>
+
+	<ol class="quiz-questions" style="list-style:none;padding:0;margin:0">
+
+		<li class="quiz-q" data-answer="after">
+			<div class="quiz-prompt">
+				Your cached function receives a <code>uri</code>. WordPress's <code>save_post</code>
+				hook will send you a post <strong>ID</strong>. What makes precise invalidation
+				possible?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="after">Tag after fetching</button>
+				<button data-opt="before">Tag before fetching</button>
+				<button data-opt="layout">Tag inside layout</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Tag after fetching.</strong> <code>cacheTag</code> runs inside the cached
+				scope, so it can use the response — <code>cacheTag(`node:${node.databaseId}`)</code>.
+				The argument you looked up by and the tag you invalidate by are allowed to be
+				different things, and here they must be.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="revalidate">
+			<div class="quiz-prompt">
+				A WordPress webhook <code>POST</code>s to your Route Handler after a publish. Which
+				invalidation API can that handler call?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="update">updateTag works here</button>
+				<button data-opt="revalidate">revalidateTag works here</button>
+				<button data-opt="neither">Neither works here</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>revalidateTag works here.</strong> <code>updateTag</code> is restricted to
+				Server Actions, and an external webhook can't invoke one. That restriction is also
+				a hint about intent: <code>updateTag</code> is for a user seeing their own write,
+				which is never the case for a CMS webhook.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="deprecated">
+			<div class="quiz-prompt">
+				You find <code>revalidateTag('posts')</code> — no second argument — in a tutorial
+				from last year. What's true of it in Next 16?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="deprecated">It is deprecated</button>
+				<button data-opt="required">It is required</button>
+				<button data-opt="fastest">It is fastest</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>It is deprecated.</strong> The one-argument form expires the entry
+				immediately and forces the next request into a blocking miss. It still runs if you
+				suppress the TypeScript error, but may be removed. Pass <code>'max'</code>, or move
+				to <code>updateTag</code> if you truly need immediacy.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="visit">
+			<div class="quiz-prompt">
+				An editor bulk-updates 200 posts. Your webhook fires
+				<code>revalidateTag(tag, 'max')</code> 200 times. When does WordPress actually get
+				re-queried?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="now">Immediately, on invalidation</button>
+				<button data-opt="visit">Later, on visit</button>
+				<button data-opt="expire">Never, until expiry</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Later, on visit.</strong> Marking a tag stale doesn't schedule work —
+				<em>"fresh data is only fetched when pages using that tag are next visited."</em>
+				So a bulk edit can't stampede WordPress: 200 invalidations cost nothing until 200
+				people actually show up.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="redundant">
+			<div class="quiz-prompt">
+				The current handler self-fetches the page after purging, to "put the new response in
+				the cache so the 1st user gets the new cached response." An editor has just corrected
+				a typo on an existing, already-cached page. Under
+				<code>revalidateTag(tag, 'max')</code>, is that self-fetch still doing work?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="needed">Yes, still necessary</button>
+				<button data-opt="redundant">No, now redundant</button>
+				<button data-opt="dev">Only during development</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>No, now redundant.</strong> The hack existed to spare the first visitor a
+				blocking miss. Stale-while-revalidate already spares them: they get the old copy
+				instantly and the refresh happens behind them. Worth keeping in mind that a page
+				which was <em>never</em> cached is a different case — there's no stale copy to
+				serve, so the first visitor waits regardless.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="both">
+			<div class="quiz-prompt">
+				A post appears on its own page <em>and</em> in a paginated archive listing. The
+				editor changes its title. What has to carry a tag for both to update?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="node">Tag the node</button>
+				<button data-opt="both">Tag both scopes</button>
+				<button data-opt="archive">Tag the archive</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Tag both scopes.</strong> The archive is a <em>separate cache entry</em>
+				that never mentions <code>node:123</code>, so invalidating the node alone leaves a
+				stale title in the listing. Give the archive's cached function a
+				<code>type:post</code> tag and have the webhook fire both. This is the bug that
+				ships to production and gets reported as "the cache is broken."
+			</div>
+		</li>
+
+	</ol>
+	<div class="quiz-score"></div>
+</div>
+
+<div class="recall">
+	<h3>Retrieval, no peeking</h3>
+	<p>From memory: <strong>(a)</strong> why <code>cacheTag</code> can tag by an ID your function
+	was never passed; <strong>(b)</strong> the one-line difference between
+	<code>revalidateTag</code> and <code>updateTag</code>, and which one a webhook must use;
+	<strong>(c)</strong> what <code>'max'</code> as the second argument buys you.</p>
+	<details>
+		<summary>Check yourself</summary>
+		<p><strong>(a)</strong> It's called inside the cached scope, so it can run after the fetch
+		and use the response body.</p>
+		<p><strong>(b)</strong> <code>updateTag</code> expires immediately but is Server-Actions-only;
+		<code>revalidateTag</code> is stale-while-revalidate and works in Route Handlers — so a
+		webhook must use <code>revalidateTag</code>.</p>
+		<p><strong>(c)</strong> SWR semantics: stale served instantly, refresh in the background,
+		no blocking miss, no stampede — and it avoids the deprecated single-argument form.</p>
+	</details>
+</div>
+
+<footer class="lesson-footer">
+	<h3>Read this next (primary source)</h3>
+	<p><a href="https://nextjs.org/docs/app/api-reference/functions/revalidateTag#revalidation-behavior">Next.js
+	Docs — <code>revalidateTag</code>: Revalidation Behavior</a>, then the
+	<a href="https://nextjs.org/docs/app/api-reference/functions/cacheTag#examples"><code>cacheTag</code>
+	examples</a>. Short, and between them they authorise every design choice above.</p>
+
+	<h3>In this workspace</h3>
+	<ul>
+		<li><a href="../reference/wp-tag-scheme.html">Reference — the Superstack tag scheme</a>:
+		the tag namespace, which WP hook fires which tag, and the wiring checklist.</li>
+		<li><a href="../reference/use-cache-cheatsheet.html">Reference — <code>use cache</code> cheat sheet</a></li>
+		<li><a href="0002-what-the-key-costs.html">← Lesson 2: What the Key Costs</a></li>
+	</ul>
+
+	<h3>Coming next</h3>
+	<p>Lesson 4 is the one that makes this real on Superstack: <strong>Draft Mode and the preview
+	flow</strong>. When draft mode is on, <em>every</em> cached function in the tree re-executes and
+	nothing is written to the cache — which is either exactly what you want for preview, or a
+	performance cliff you didn't know you'd built, depending on where your boundaries sit.</p>
+
+	<div class="ask-teacher">
+		<strong>Your teacher is one message away.</strong> The natural next question is
+		<em>"what does the WordPress side of this look like?"</em> — the <code>save_post</code> hook,
+		what to send for a deletion or a slug change, and how to avoid firing on autosaves and
+		revisions. Ask and we'll write it against the actual theme.
+	</div>
+</footer>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

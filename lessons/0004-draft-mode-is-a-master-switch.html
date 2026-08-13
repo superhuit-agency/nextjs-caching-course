@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 4 — Draft Mode Is a Master Switch</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="masthead">
+	<p class="eyebrow">Lesson 4 · Next.js 16 Cache Components</p>
+	<h1>Draft Mode Is a Master Switch</h1>
+	<p class="subtitle">Preview is the one path that must never be cached — and Next.js already
+	guarantees that, more totally than you'd expect. Which is both the feature and the bill.</p>
+</header>
+
+<h2>The one idea</h2>
+
+<p>Four sentences from the <code>draftMode</code> reference decide your entire preview
+architecture. They're worth reading slowly, because three of them are permissions and the fourth
+is a global:</p>
+
+<div class="note">
+	<span class="label">Verbatim, from the docs</span>
+	<p style="margin-bottom:0.7rem"><em>"<code>isEnabled</code> is readable inside a caching
+	directive scope. Other runtime APIs like <code>cookies()</code> and <code>headers()</code> are
+	not allowed inside caching directive scopes, <strong>even when Draft Mode is
+	active</strong>."</em></p>
+	<p style="margin-bottom:0.7rem"><em>"Calling <code>enable()</code> or <code>disable()</code>
+	inside a caching directive scope will throw an error."</em></p>
+	<p style="margin-bottom:0"><em>"<strong>When Draft Mode is enabled, all functions and
+	components under a caching directive scope re-execute on every request and results are not
+	saved to the cache.</strong> This ensures draft content is always fresh."</em>
+	<a href="https://nextjs.org/docs/app/api-reference/functions/draft-mode#good-to-know">(docs)</a></p>
+</div>
+
+<p>That last one is not a local rule about the component you're previewing. It is a
+<strong>master switch for the entire tree</strong>. Every <code>use cache</code> boundary in the
+request — your menus, your footer, your <code>getCachedBlockData</code> wrapper, every block on
+the page — stops caching and stops writing. Draft Mode doesn't punch a hole in the cache. It
+turns the cache off.</p>
+
+<h2>The good news: your guard is already correct</h2>
+
+<p>Superstack's <code>page.tsx</code> reads draft state at the top of the route and only touches
+cookies inside the guarded branch:</p>
+
+<pre><span class="fn">next/src/app/[[...uri]]/page.tsx (abridged)</span><code>const { isEnabled: isDraftModeEnable } = <span class="hl">await draftMode()</span>
+
+if (isDraftModeEnable) {
+  <span class="cm">// We are now in dynamic rendering</span>
+  const cookieStore = <span class="hl">await cookies()</span>
+  token = cookieStore.get('token')?.value ?? ''
+  <span class="cm">// …refresh the auth token, or redirect to /api/preview-exit</span>
+}</code></pre>
+
+<p>This structure survives the migration, and the reason is exact: <code>isEnabled</code> is
+explicitly permitted where other runtime APIs are not, and during a prerender it is
+<code>false</code> — so the branch containing <code>cookies()</code> never executes at build
+time. The dangerous call is guarded by the one runtime read that isn't dangerous.</p>
+
+<div class="note">
+	<span class="label">Verify, don't trust</span>
+	That is the docs' contract, not a measurement. When you flip <code>cacheComponents: true</code>,
+	confirm the route still produces a shell with <code>next build</code> before assuming it. And
+	note the comment <em>"We are now in dynamic rendering"</em> becomes misleading: under Cache
+	Components the route is no longer all-or-nothing, so only the subtree that reads request data
+	should be dynamic. Same file: <code>export const revalidate = 3600</code> is previous-model
+	route config that <code>cacheLife</code> supersedes — check what it does once the flag is on
+	rather than leaving it in place.
+</div>
+
+<h2>The bill: editors get the slowest version of the site</h2>
+
+<p>Because the switch is global, a preview render re-executes <em>everything</em>. On an FSE
+template with a dozen dynamic blocks, that's a dozen uncached <code>getData</code> calls — every
+external API and search-index query they make included — on every single preview page load, plus
+menus and footers that production serves from a static shell.</p>
+
+<p>This is the correct default. Freshness is the entire point of preview, and a partially-cached
+preview would show editors a mix of their draft and yesterday's menu. But it means
+<strong>preview performance is an architectural choice you make once</strong>, and it's worth
+making deliberately:</p>
+
+<table>
+<thead><tr><th style="width:12rem">Option</th><th>What you get</th><th>What it costs</th></tr></thead>
+<tbody>
+<tr><td><strong>Use Draft Mode</strong> (today)</td>
+	<td>Guaranteed freshness everywhere, signed bypass cookie, zero custom security surface.</td>
+	<td>Nothing on the page is cached. Editors feel every uncached read.</td></tr>
+<tr><td><strong>Explicit preview intent</strong></td>
+	<td>Carry preview as an ordinary runtime value — a search param or your own cookie read behind
+	<code>&lt;Suspense&gt;</code> — so only the previewed node bypasses the cache while menus,
+	footers and unrelated blocks stay cached.</td>
+	<td>You own the security. No <code>__prerender_bypass</code>, no rotation on rebuild, and a
+	token you must validate yourself. More rope.</td></tr>
+</tbody>
+</table>
+
+<p>For most client sites, take the first and accept the bill — editors preview a handful of pages,
+not a hundred. Reach for the second only if editors complain, and know you are trading framework
+guarantees for latency.</p>
+
+<h3>What this means for the wrapper you designed</h3>
+
+<p>Your <code>options?.preview ? getData : getCachedBlockData</code> guard is, strictly speaking,
+<strong>redundant today</strong> — Draft Mode already bypasses the cache, and in Superstack an
+auth token only ever exists when draft mode is on. Keep it anyway. It states the invariant
+locally instead of relying on framework behaviour three layers away, and it stays correct the day
+someone introduces an authenticated path that <em>isn't</em> draft mode. That's the difference
+between code that works and code that keeps working.</p>
+
+<h2>Practice</h2>
+
+<div class="quiz" data-quiz>
+	<p class="quiz-intro">Six questions on the preview path. Two of them are about what the master
+	switch does <em>not</em> cover.</p>
+
+	<ol class="quiz-questions" style="list-style:none;padding:0;margin:0">
+
+		<li class="quiz-q" data-answer="reexec">
+			<div class="quiz-prompt">
+				Draft Mode is on. A cached footer-menu function sits three levels deep in the
+				layout, unrelated to the post being previewed. What happens to it?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="reexec">Re-executes, nothing saved</button>
+				<button data-opt="stale">Serves cached copy</button>
+				<button data-opt="throw">Throws an error</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Re-executes, nothing saved.</strong> The switch is global to the request —
+				<em>all</em> functions under a caching directive, not just the ones touching draft
+				content. Your footer is re-queried on every preview load.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="yes">
+			<div class="quiz-prompt">
+				Can a <code>use cache</code> function read
+				<code>const { isEnabled } = await draftMode()</code>?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="yes">Yes, isEnabled only</button>
+				<button data-opt="no">No, never allowed</button>
+				<button data-opt="layout">Only in layouts</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Yes, <code>isEnabled</code> only.</strong> It's explicitly carved out —
+				which is exactly why Superstack's guarded structure survives the migration. The
+				documented use is branching a fetch between a draft and a production endpoint
+				inside a cached function.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="throws">
+			<div class="quiz-prompt">
+				Draft Mode is <strong>on</strong>. A cached function calls <code>cookies()</code>.
+				Since nothing is being written to the cache anyway, is it allowed?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="allowed">Allowed during draft</button>
+				<button data-opt="throws">Still throws error</button>
+				<button data-opt="suspense">Allowed with Suspense</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Still throws.</strong> The docs say so in as many words: not allowed
+				<em>"even when Draft Mode is active."</em> The constraint is static — it belongs to
+				the cached scope itself, not to whether the result is being stored. Read outside,
+				pass values in.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="throws">
+			<div class="quiz-prompt">
+				A cached component calls <code>draftMode().enable()</code>.
+			</div>
+			<div class="quiz-options">
+				<button data-opt="throws">It throws error</button>
+				<button data-opt="works">It silently works</button>
+				<button data-opt="suspense">It needs Suspense</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>It throws.</strong> Toggling draft mode sets or clears a cookie, which only
+				Route Handlers and Server Actions may do — which is precisely where Superstack does
+				it, in <code>/api/preview</code> and <code>/api/preview-exit</code>.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="worthwhile">
+			<div class="quiz-prompt">
+				Your block wrapper guards with
+				<code>preview ? getData : getCachedBlockData</code>. Given Draft Mode already
+				disables caching globally, what's the honest verdict on that guard?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="worthwhile">Redundant but worthwhile</button>
+				<button data-opt="required">Strictly required always</button>
+				<button data-opt="harmful">Actively harmful here</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Redundant but worthwhile.</strong> Today it duplicates a framework
+				guarantee. It earns its place by making the invariant local and explicit, and by
+				still being correct if an authenticated path ever appears that isn't Draft Mode.
+				Cheap insurance against a silent, security-shaped failure.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="caching">
+			<div class="quiz-prompt">
+				An editor reports that previewing a block-heavy landing page takes several seconds,
+				while the published version is instant. Most likely cause?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="caching">Draft mode disables caching</button>
+				<button data-opt="queries">Preview queries are slower</button>
+				<button data-opt="shell">The shell is missing</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Draft mode disables caching.</strong> The published page serves a static
+				shell; the preview re-executes every block's <code>getData</code> from scratch.
+				Not a bug — the documented trade. If it becomes intolerable, the fix is
+				architectural: carry preview intent explicitly instead of using Draft Mode, and
+				accept owning the security.
+			</div>
+		</li>
+
+	</ol>
+	<div class="quiz-score"></div>
+</div>
+
+<div class="recall">
+	<h3>Retrieval, no peeking</h3>
+	<p>From memory: <strong>(a)</strong> what Draft Mode does to cached functions that have nothing
+	to do with the previewed content; <strong>(b)</strong> the one runtime API readable inside a
+	cached scope, and the two that still aren't; <strong>(c)</strong> why preview performance is an
+	architectural decision rather than an optimisation.</p>
+	<details>
+		<summary>Check yourself</summary>
+		<p><strong>(a)</strong> They re-execute on every request and nothing is written to the
+		cache — the switch is global to the request, not scoped to draft content.</p>
+		<p><strong>(b)</strong> <code>draftMode().isEnabled</code> is readable;
+		<code>cookies()</code> and <code>headers()</code> are not, even when draft mode is active.
+		<code>enable()</code>/<code>disable()</code> throw.</p>
+		<p><strong>(c)</strong> Because Draft Mode is all-or-nothing. You can't cache "just the
+		menus" during preview — the only lever is whether you use Draft Mode at all.</p>
+	</details>
+</div>
+
+<footer class="lesson-footer">
+	<h3>Read this next (primary source)</h3>
+	<p><a href="https://nextjs.org/docs/app/api-reference/functions/draft-mode#good-to-know">Next.js
+	Docs — <code>draftMode</code>: Good to know</a>. Six bullets, ninety seconds, and it is the
+	entire contract. Then <a href="https://nextjs.org/docs/app/guides/draft-mode">the Draft Mode
+	guide</a> for the headless-CMS flow Superstack already implements.</p>
+
+	<h3>In this workspace</h3>
+	<ul>
+		<li><a href="../reference/use-cache-cheatsheet.html">Cheat sheet</a> — the Draft Mode row
+		in Constraints is the compressed version of this lesson.</li>
+		<li><a href="../reference/wp-tag-scheme.html">Tag scheme</a> — the block wrapper and its
+		preview guard.</li>
+		<li><a href="0003-tags-that-match-wordpress.html">← Lesson 3: Tags That Match WordPress</a></li>
+	</ul>
+
+	<h3>Where this leaves the mission</h3>
+	<p>You now have all four pieces: triage, keys, invalidation, and preview. What's left is not
+	knowledge — it's <code>cacheComponents: true</code> and the errors that follow. The next
+	session should be <strong>doing</strong>: flip the flag on a branch, run
+	<code>next build</code>, and work the error list. That's where the model gets tested against
+	something that can say no.</p>
+
+	<div class="ask-teacher">
+		<strong>Your teacher is one message away.</strong> When you flip the flag, paste the build
+		errors at me — reading them together is the fastest way to find where the mental model is
+		still approximate. And if editors do complain about preview speed, ask about the explicit
+		preview-intent architecture before building it; the security details matter more than the
+		caching ones.
+	</div>
+</footer>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

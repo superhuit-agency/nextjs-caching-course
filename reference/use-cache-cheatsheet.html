@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cheat Sheet — use cache</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="masthead">
+	<p class="eyebrow">Reference · Next.js 16 Cache Components</p>
+	<h1><code>use cache</code> Cheat Sheet</h1>
+	<p class="subtitle">Placement, keys, serialization, constraints. The page to keep open while
+	writing code.</p>
+</header>
+
+<h2>Enabling</h2>
+
+<pre><span class="fn">next.config.ts</span><code>const nextConfig: NextConfig = {
+  <span class="hl">cacheComponents: true,</span>
+}</code></pre>
+
+<p>Required for <code>use cache</code>, <code>cacheLife</code> and <code>cacheTag</code>. Also
+makes Partial Prerendering the default and turns undeclared dynamic access into an error.
+Not supported for static export.</p>
+
+<h2>Placement</h2>
+
+<table>
+<thead><tr><th style="width:9rem">Level</th><th>Syntax</th><th>Effect</th></tr></thead>
+<tbody>
+<tr><td>File</td><td><code>'use cache'</code> as the first line of the file</td>
+	<td>Every export becomes cached. All exports must be <code>async</code>.</td></tr>
+<tr><td>Component</td><td>First line inside the component body</td>
+	<td>Caches the rendered output for those props.</td></tr>
+<tr><td>Function</td><td>First line inside the function body</td>
+	<td>Caches the return value for those arguments.</td></tr>
+<tr><td>Route</td><td>File-level in <strong>both</strong> <code>layout</code> and <code>page</code></td>
+	<td>Segments are separate entry points and cache independently. Adding it to only one caches
+	only that segment.</td></tr>
+</tbody>
+</table>
+
+<p>All cached functions and components must be <code>async</code>.</p>
+
+<h2>Cache key</h2>
+
+<p style="font-family:var(--sans);font-size:0.92rem">
+build ID (or <code>deploymentId</code>) &nbsp;+&nbsp; hash of function location &amp; signature
+&nbsp;+&nbsp; serialized arguments &nbsp;+&nbsp; HMR hash <em>(dev only)</em>
+</p>
+
+<div class="note">
+	<span class="label">Two consequences</span>
+	<strong>1.</strong> Entries = the product of distinct values across all arguments. Every
+	parameter multiplies your entry count and divides your hit rate.<br>
+	<strong>2.</strong> Variables captured from an enclosing scope are bound as arguments and join
+	the key — even though they aren't in the parameter list. Define cached functions at module
+	scope so the signature tells the whole truth.
+</div>
+
+<h2>Serialization</h2>
+
+<p>Arguments use <strong>Server Component</strong> serialization (stricter); return values use
+<strong>Client Component</strong> serialization (looser — JSX allowed out, not in).</p>
+
+<table>
+<thead><tr><th style="width:9rem">Verdict</th><th>Types</th></tr></thead>
+<tbody>
+<tr><td style="color:var(--predictable);font-weight:600">Allowed</td>
+	<td>primitives (<code>string</code>, <code>number</code>, <code>boolean</code>,
+	<code>null</code>, <code>undefined</code>) · plain objects · arrays · <code>Date</code> ·
+	<code>Map</code> · <code>Set</code> · TypedArrays · ArrayBuffers · React elements
+	(pass-through only)</td></tr>
+<tr><td style="color:var(--predictable);font-weight:600">Returns only</td>
+	<td>JSX elements</td></tr>
+<tr><td style="color:var(--wrong);font-weight:600">Unsupported</td>
+	<td>class instances · functions (except pass-through) · symbols · WeakMap · WeakSet ·
+	<code>URL</code> instances</td></tr>
+</tbody>
+</table>
+
+<h3>Pass-through</h3>
+
+<p>A non-serializable value is legal <strong>as long as you never introspect it</strong> — render
+<code>children</code>, forward a Server Action to a Client Component. Read it or call it and it
+breaks. This is how cached UI wraps dynamic content.</p>
+
+<pre><code>async function CachedWrapper({ children }: { children: ReactNode }) {
+  'use cache'
+  <span class="cm">// Don't read or modify children — just pass it through</span>
+  return &lt;div className="wrapper"&gt;&lt;header&gt;Cached&lt;/header&gt;{children}&lt;/div&gt;
+}</code></pre>
+
+<h2>Constraints</h2>
+
+<table>
+<thead><tr><th style="width:11rem">Constraint</th><th>Detail</th></tr></thead>
+<tbody>
+<tr><td><strong>Runtime APIs</strong></td>
+	<td><code>cookies()</code>, <code>headers()</code>, <code>searchParams</code> are forbidden
+	inside a cached scope, and the restriction <em>follows the call stack</em> — a helper that
+	reads them fails identically. Error: <code>next-request-in-use-cache</code>. On a dynamically
+	rendered route it surfaces at run time, so it can pass <code>next build</code> and fail under
+	<code>next start</code>. Read outside, pass values in as arguments.</td></tr>
+<tr><td><strong>Draft Mode</strong></td>
+	<td>When enabled, <em>every</em> cached function re-executes per request and results are not
+	saved. You may read <code>draftMode().isEnabled</code> inside a cached scope; you may not call
+	<code>enable()</code>/<code>disable()</code>, nor <code>cookies()</code>/<code>headers()</code>.</td></tr>
+<tr><td><strong><code>React.cache</code></strong></td>
+	<td>Isolated scope. Values stored outside a cached function are invisible inside it. Pass data
+	as arguments instead.</td></tr>
+<tr><td><strong>Nesting</strong></td>
+	<td>With an explicit outer <code>cacheLife</code>, the outer lifetime always wins. Without one,
+	a shorter inner lifetime drags the outer down (a longer one cannot extend it). Nesting a
+	short-lived cache inside an outer cache that has no explicit <code>cacheLife</code> is a
+	build error.</td></tr>
+<tr><td><strong>Build hangs</strong></td>
+	<td>Awaiting a promise created outside the cache that resolves to runtime data times out after
+	50s: <em>"Filling a cache during prerender timed out…"</em>. Usual causes: passing a runtime
+	promise as a prop, capturing one via closure, or sharing one through a module-level Map.</td></tr>
+<tr><td><strong>Storage</strong></td>
+	<td>Default handler is per-instance in-memory. On serverless, entries often don't survive
+	between requests; self-hosted, they do. No cache survives a new deploy — the build ID is in
+	the key.</td></tr>
+</tbody>
+</table>
+
+<h2>Debugging</h2>
+
+<pre><code>NEXT_PRIVATE_DEBUG_CACHE=1 npm run dev
+NEXT_PRIVATE_DEBUG_CACHE=1 npm run start</code></pre>
+
+<p>In development, console logs replayed from cached functions are prefixed with
+<code>Cache</code>.</p>
+
+<footer class="lesson-footer">
+	<ul>
+		<li><a href="glossary.html">Reference — Glossary</a> (incl. the <code>cacheLife</code>
+		profile table)</li>
+		<li><a href="../lessons/0002-what-the-key-costs.html">Lesson 2 — What the Key Costs</a></li>
+	</ul>
+	<p style="margin-top:1.5rem;font-size:0.86rem;color:var(--ink-faint)">
+	Sourced from the Next.js 16.3 documentation:
+	<a href="https://nextjs.org/docs/app/api-reference/directives/use-cache"><code>use cache</code></a> ·
+	<a href="https://nextjs.org/docs/app/api-reference/functions/cacheLife"><code>cacheLife</code></a> ·
+	<a href="https://nextjs.org/docs/messages/next-request-in-use-cache"><code>next-request-in-use-cache</code></a>.</p>
+</footer>
+
+</body>
+</html>

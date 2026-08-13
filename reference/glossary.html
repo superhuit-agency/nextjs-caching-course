@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glossary — Cache Components</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="masthead">
+	<p class="eyebrow">Reference · Next.js 16 Cache Components</p>
+	<h1>Glossary</h1>
+	<p class="subtitle">The vocabulary the docs assume you already have. Every term here is used
+	with exactly this meaning in every lesson.</p>
+</header>
+
+<h2>The rendering model</h2>
+
+<table>
+<thead><tr><th style="width:11rem">Term</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr>
+	<td><strong>Cache Components</strong></td>
+	<td>The Next 16 caching model, switched on with <code>cacheComponents: true</code> in
+	<code>next.config.ts</code>. It enables <code>use cache</code> and makes Partial Prerendering
+	the default. It also turns "accidentally dynamic" into a build/dev error instead of a silent
+	performance loss.</td>
+</tr>
+<tr>
+	<td><strong>Partial Prerendering</strong> (PPR)</td>
+	<td>Rendering one route as a prerendered <em>shell</em> with <em>holes</em> that fill in at
+	request time. Not a separate feature you enable — it is what Cache Components produces.</td>
+</tr>
+<tr>
+	<td><strong>Static shell</strong></td>
+	<td>The HTML + RSC payload produced at build time for a route: everything static, everything
+	<code>use cache</code>d with a long enough lifetime, and the <code>&lt;Suspense&gt;</code>
+	<em>fallbacks</em> for everything else. Servable straight from a CDN.</td>
+</tr>
+<tr>
+	<td><strong>App Shell</strong></td>
+	<td>The URL-independent version of the static shell — used when a route's dynamic params
+	aren't known at build time. Served instantly, then upgraded in the background once the real
+	params are known (this is ISR under Cache Components).</td>
+</tr>
+<tr>
+	<td><strong>Dynamic hole</strong></td>
+	<td>A subtree that could not be prerendered, so its <code>&lt;Suspense&gt;</code> fallback
+	ships in the shell and the real content streams in at request time.</td>
+</tr>
+<tr>
+	<td><strong>RSC payload</strong></td>
+	<td>The serialized React Server Component output. What a <code>use cache</code> entry actually
+	stores — not HTML, not JSON. This is why cached values must be serializable.</td>
+</tr>
+<tr>
+	<td><strong>Runtime API</strong></td>
+	<td>Anything that can only be known once a real request exists: <code>cookies()</code>,
+	<code>headers()</code>, <code>searchParams</code>, <code>params</code> (when not prerendered),
+	and <code>connection()</code>. Forbidden inside <code>use cache</code>.</td>
+</tr>
+</tbody>
+</table>
+
+<h2>The directives</h2>
+
+<table>
+<thead><tr><th style="width:11rem">Term</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr>
+	<td><code>'use cache'</code></td>
+	<td>Marks an async function, component, page/layout, or (at file top) every export in a file
+	as cacheable. Result is stored as an RSC payload, keyed by its inputs.</td>
+</tr>
+<tr>
+	<td><strong>Cache key</strong></td>
+	<td>Build ID + a hash of the function's identity + its serialized arguments (+ an HMR hash in
+	dev). <em>Closed-over variables are captured and become arguments too</em> — so they silently
+	join the key.</td>
+</tr>
+<tr>
+	<td><strong>Pass-through</strong></td>
+	<td>A non-serializable prop (<code>children</code>, a slot, a Server Action) that a cached
+	component renders but never reads. Legal, and the mechanism for wrapping dynamic content in
+	cached UI.</td>
+</tr>
+<tr>
+	<td><code>'use cache: private'</code></td>
+	<td>Variant that <em>may</em> read runtime APIs. Result is cached only in that user's browser,
+	never in a shared server store. Out of scope until the basics are solid.</td>
+</tr>
+<tr>
+	<td><code>'use cache: remote'</code></td>
+	<td>Variant stored in a durable, shared cache handler (Redis/KV) instead of per-instance
+	memory. Costs a network round-trip; worth it only at a high hit rate.</td>
+</tr>
+</tbody>
+</table>
+
+<h2>Lifetime</h2>
+
+<p>Set with <code>cacheLife()</code> inside a <code>use cache</code> scope. Three independent
+clocks — confusing them is the single most common mistake:</p>
+
+<table>
+<thead><tr><th style="width:11rem">Property</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr>
+	<td><code>stale</code></td>
+	<td><strong>Client-side.</strong> How long the browser's router reuses the payload without
+	asking the server at all. Minimum 30s is enforced, so prefetched links stay usable.</td>
+</tr>
+<tr>
+	<td><code>revalidate</code></td>
+	<td><strong>Server-side, background.</strong> After this, the next request is still served the
+	cached copy, and a refresh runs behind it. (Stale-while-revalidate.)</td>
+</tr>
+<tr>
+	<td><code>expire</code></td>
+	<td><strong>Server-side, blocking.</strong> After this long with no traffic, the next request
+	<em>waits</em> for fresh content. Must be longer than <code>revalidate</code>.</td>
+</tr>
+</tbody>
+</table>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Profile</th><th>stale</th><th>revalidate</th><th>expire</th><th>For</th></tr></thead>
+<tbody>
+<tr><td><code>default</code></td><td>5m</td><td>15m</td><td>never</td><td>applied when you call no <code>cacheLife</code></td></tr>
+<tr><td><code>seconds</code></td><td>30s</td><td>1s</td><td>1m</td><td>real-time — <em>never prerendered</em></td></tr>
+<tr><td><code>minutes</code></td><td>5m</td><td>1m</td><td>1h</td><td>feeds, news</td></tr>
+<tr><td><code>hours</code></td><td>5m</td><td>1h</td><td>1d</td><td>inventory, weather</td></tr>
+<tr><td><code>days</code></td><td>5m</td><td>1d</td><td>1w</td><td>blog posts, articles</td></tr>
+<tr><td><code>weeks</code></td><td>5m</td><td>1w</td><td>30d</td><td>podcasts, newsletters</td></tr>
+<tr><td><code>max</code></td><td>5m</td><td>30d</td><td>1y</td><td>CMS content invalidated by tag</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="note">
+	<span class="label">Short-lived</span>
+	A cache counts as "short-lived" — and is <strong>excluded from the prerender</strong>, becoming
+	a dynamic hole — if <code>revalidate</code> is <code>0</code>, or <code>expire</code> is under
+	5 minutes, or <code>stale</code> is under 30 seconds. Of the presets only
+	<code>seconds</code> trips this.
+</div>
+
+<h2>Invalidation</h2>
+
+<table>
+<thead><tr><th style="width:11rem">Term</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr>
+	<td><code>cacheTag(tag)</code></td>
+	<td>Labels the current cache entry so it can be invalidated by name later. Called inside the
+	<code>use cache</code> scope. Tags can be parameterised, e.g. <code>`post-${slug}`</code>.</td>
+</tr>
+<tr>
+	<td><code>revalidateTag(tag, expiry)</code></td>
+	<td>Stale-while-revalidate invalidation. Allowed in Server Actions <em>and</em> Route Handlers
+	— so it's what a CMS webhook calls.</td>
+</tr>
+<tr>
+	<td><code>updateTag(tag)</code></td>
+	<td>Immediate expiry, for read-your-own-writes. <strong>Server Actions only.</strong></td>
+</tr>
+<tr>
+	<td><code>revalidatePath(path)</code></td>
+	<td>Invalidates everything cached for a route path. Blunter than tags; prefer tags.</td>
+</tr>
+</tbody>
+</table>
+
+<footer class="lesson-footer">
+	<p><a href="../lessons/0001-the-three-buckets.html">← Lesson 1: The Three Buckets</a></p>
+	<p style="margin-top:1.5rem;font-size:0.86rem;color:var(--ink-faint)">
+	Sourced from the Next.js 16.3 documentation:
+	<a href="https://nextjs.org/docs/app/api-reference/directives/use-cache"><code>use cache</code></a>,
+	<a href="https://nextjs.org/docs/app/getting-started/caching">Caching</a>,
+	<a href="https://nextjs.org/docs/app/api-reference/functions/cacheLife"><code>cacheLife</code></a>,
+	<a href="https://nextjs.org/docs/app/getting-started/revalidating">Revalidating</a>.</p>
+</footer>
+
+</body>
+</html>

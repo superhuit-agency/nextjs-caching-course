@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tag Scheme — Headless WordPress</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="masthead">
+	<p class="eyebrow">Reference · Superstack house pattern</p>
+	<h1>WordPress Cache Tag Scheme</h1>
+	<p class="subtitle">A tag namespace for headless WP + Next 16, and the wiring that keeps it
+	honest. Draft — to be validated against a real site, then promoted into the starter's docs.</p>
+</header>
+
+<h2>Applying a tag ≠ firing a tag</h2>
+
+<p><strong><code>cacheTag</code> declares what an entry depends on. <code>revalidateTag</code>
+announces what changed.</strong> Invalidation is the intersection. A tag applied too widely is
+expensive: <code>type:post</code> on every single-post entry means one typo fix drops all 500 of
+them to correct one archive. Apply the collection tag only to reads that genuinely depend on the
+collection.</p>
+
+<h2>The namespace</h2>
+
+<table>
+<thead><tr><th style="width:12rem">Tag</th><th>Applied by</th><th>Invalidated when</th></tr></thead>
+<tbody>
+<tr><td><code>node:{databaseId}</code></td><td>the cached single-node read, after the fetch</td>
+	<td>that post/page is saved, trashed, or restored</td></tr>
+<tr><td><code>type:{contentTypeName}</code></td><td><strong>archive / listing / feed reads only</strong>
+	— never a plain single-node read (see the related-content exception below)</td>
+	<td>any node of that type changes — catches archives, listings, sitemaps</td></tr>
+<tr><td><code>term:{taxonomy}:{slug}</code></td><td>taxonomy archive reads</td>
+	<td>a term is edited, or a post's terms change</td></tr>
+<tr><td><code>content</code></td><td>listing reads with <strong>no</strong> content-type filter —
+	they depend on everything</td>
+	<td>every save, of any type. Fired by the webhook on every event.</td></tr>
+<tr><td><code>menu:{location}</code></td><td>the cached menu read</td>
+	<td><code>wp_update_nav_menu</code></td></tr>
+<tr><td><code>options</code></td><td>site settings / SEO defaults / FSE template reads</td>
+	<td>theme or site options are saved</td></tr>
+<tr><td><code>uris</code></td><td><code>getAllURIs()</code></td>
+	<td>anything is published, unpublished, or has its slug changed</td></tr>
+<tr><td><code>nodes</code></td><td>every cached content read</td>
+	<td><strong>Manual lever only</strong> — migration, deploy, "just flush it". Never fired by
+	the save webhook, or the escape hatch would invalidate everything on every edit. Use
+	<code>content</code> for that.</td></tr>
+</tbody>
+</table>
+
+<div class="note">
+	<span class="label">Design rules</span>
+	<strong>1.</strong> Tag by what the CMS knows (IDs), not by what the route knows (URIs) — slugs
+	change, IDs don't.<br>
+	<strong>2.</strong> Tag an entry with what it <em>depends on</em>, not with everything that
+	might be related to it. Ask "if this tag fires, should this exact entry really be rebuilt?" —
+	if the honest answer is no, the tag doesn't belong.<br>
+	<strong>3.</strong> Anything that <em>lists</em> content needs a type/term tag, or it will
+	silently go stale while single pages update correctly. Anything that renders <em>one</em>
+	thing must not carry the collection tag, or one edit invalidates the entire type.<br>
+	<strong>3b.</strong> Related-posts / next-previous rails are the exception that proves it:
+	they do depend on the collection. Cache the rail as its own nested function carrying
+	<code>type:*</code>, rather than putting that tag on the whole article.<br>
+	<strong>4.</strong> Namespace with <code>:</code> so tags stay greppable and can't collide.
+	Limits are 128 tags per call, 256 characters each.
+</div>
+
+<h2>Next.js side</h2>
+
+<pre><span class="fn">cached read — tag after the fetch</span><code>import { cacheLife, cacheTag } from 'next/cache'
+
+export async function getPublicNode(uri: string, lang: string | null, routePage = 1) {
+  'use cache'
+  cacheLife('max')
+
+  const node = await fetchNode({ uri, lang, routePage })
+
+  if (!node) {
+    cacheLife('minutes')   <span class="cm">// a 404 may become a real page soon</span>
+    cacheTag('nodes', 'uris')
+    return null
+  }
+
+  <span class="cm">// Depends on ONE post — so no type: tag here.</span>
+  cacheTag(`node:${node.databaseId}`, 'nodes')
+  return node
+}</code></pre>
+
+<h3>Blocks: cache the injected fetcher, never the shared module</h3>
+
+<div class="note">
+	<span class="label">The constraint</span>
+	A block's <code>data.ts</code> is compiled into <strong>two</strong> bundles: the Next.js
+	server, and the WordPress block editor — where an editor-side hook injects its own fetcher
+	using a nonce, <code>credentials: 'include'</code>, and a query that requests drafts. So
+	<code>data.ts</code> can never import <code>next/cache</code>, and the editor path must never
+	be cached.
+</div>
+
+<p><strong>The Next-only caller is the seam.</strong> Keep <code>getData(fetcher, …)</code>
+untouched, and wrap the <em>call</em> to it in a cached function on the Next side. The block name
+is already a serializable handle — <code>blocksDataList[name]()</code> is a lazy import keyed by a
+string — so the module lookup can happen inside the cached scope, and every argument crossing the
+boundary stays plain data.</p>
+
+<pre><span class="fn">next/src/lib/get-block-final-component-props.ts — Next-only</span><code>import { cacheLife, cacheTag } from 'next/cache'
+
+async function getCachedBlockData(name: string, attributes: object, lang: string | null) {
+  <span class="hl">'use cache'</span>
+  cacheLife('max')
+
+  const blockModule = await blocksDataList[name as keyof typeof blocksDataList]?.()
+  const getData = (blockModule as { getData?: GetDataFn })?.getData
+  if (!getData) return {}
+
+  const { cacheTags, ...data } = (await getData(fetchAPI, attributes, lang)) ?? {}
+
+  <span class="cm">// Tag after fetching — the block declares what it turned out to depend on.</span>
+  cacheTag(...(cacheTags?.length ? cacheTags : ['content']))
+
+  return data
+}
+
+<span class="cm">// Call site keeps the preview guard.</span>
+const data = options?.preview
+  ? await getData(fetchAPI, attributes, options?.lang ?? null)
+  : await getCachedBlockData(name, attributes, options?.lang ?? null)</code></pre>
+
+<pre><span class="fn">any block's data.ts — stays fully portable, no next/* import</span><code>return {
+  tables,
+  filters,
+  <span class="hl">cacheTags: [postType ? `type:${postType}` : 'content'],</span>
+}</code></pre>
+
+<div class="note">
+	<span class="label">Why it holds</span>
+	<strong>1.</strong> Everything crossing the boundary is serializable: <code>name</code> is a
+	string, <code>attributes</code> come from WordPress JSON, the return is plain objects.<br>
+	<strong>2.</strong> <code>cacheTags</code> in the return value is inert in the WP editor, which
+	reads only the keys it knows.<br>
+	<strong>3.</strong> It caches the block's <em>whole</em> data regardless of source. A block that
+	queries a search index alongside GraphQL never routes that call through the injected
+	<code>fetcher</code>, so a fetcher-level cache would have missed all of it.<br>
+	<strong>4.</strong> The principle: <strong>the shared module declares its dependencies; the
+	host decides what to do with them.</strong> Declarations port across runtimes, mechanisms
+	don't.<br>
+	<strong>Trade:</strong> the key is raw <code>attributes</code>, so equivalent-but-not-identical
+	block configs get separate entries and identical queries no longer dedupe across blocks.
+	Acceptable — attributes come from saved block JSON and are stable per instance.
+</div>
+
+<div class="note">
+	<span class="label">Two things to watch</span>
+	This is a single boundary for <em>every</em> block, so a block whose <code>getData</code>
+	reads <code>cookies()</code> or <code>headers()</code> now throws
+	<code>next-request-in-use-cache</code> — under <code>next start</code>, not
+	<code>next build</code>.<br>
+	A block returning no <code>cacheTags</code> silently falls back to <code>content</code> and is
+	invalidated by every save. Safe, but invisible: <code>console.warn</code> in development so
+	the gap shows up.
+</div>
+
+<div class="note">
+	<span class="label">Rejected: caching the value after the fact</span>
+	<code>getData(...).then(({ cacheTags, ...data }) =&gt; cacheStore(cacheTags, data))</code> does
+	nothing. <code>use cache</code> memoizes a computation keyed by its inputs — it is not a
+	"store this value" API. The fetch has already happened, and passing the response as an
+	argument puts the entire response <em>in the key</em>, so a hit requires already holding the
+	answer. <strong>The boundary must be entered before the expensive work, with cheap, stable
+	arguments.</strong>
+</div>
+
+<h3>Optional second tier: tag the members</h3>
+
+<p>Have <code>getCachedBlockData</code> walk the returned data for <code>databaseId</code> fields
+and add <code>node:{id}</code> tags — every block gets member-level invalidation without touching
+a single <code>data.ts</code>. Pair it with a webhook that fires <code>type:</code> only on
+<code>transition_post_status</code> (publish, unpublish, trash, slug change) and
+<code>node:</code> alone on a plain edit: a typo fix then invalidates only the listing pages that
+actually contain that post, leaving page 5 of the archive cached. Fits comfortably — 128 tags per
+call, and <code>perPage</code> is capped at 100.</p>
+
+<p>Only worth it once you have many paginated listings × languages. Start with the type tag.</p>
+
+<pre><span class="fn">app/api/revalidate/route.ts — tag-based webhook receiver</span><code>import { revalidateTag } from 'next/cache'
+import type { NextRequest } from 'next/server'
+
+export async function POST(request: NextRequest) {
+  if (request.headers.get('x-revalidate-secret') !== process.env.REVALIDATE_SECRET) {
+    return Response.json({ message: 'Invalid request' }, { status: 401 })
+  }
+
+  const { postId, postType, slugChanged } = await request.json()
+
+  revalidateTag('content', 'max')                 <span class="cm">// untyped listings depend on everything</span>
+  if (postId) revalidateTag(`node:${postId}`, 'max')
+  if (postType) revalidateTag(`type:${postType}`, 'max')
+  if (slugChanged) revalidateTag('uris', 'max')   <span class="cm">// the URI list is now wrong</span>
+
+  return Response.json({ revalidated: true, now: Date.now() })
+}</code></pre>
+
+<div class="note">
+	<span class="label">Why POST, not GET</span>
+	The current handler takes a secret in the query string, which lands in access logs, browser
+	history and referrers. A <code>POST</code> with the secret in a header keeps it out of all
+	three, and a mutation is a poor fit for <code>GET</code> anyway.
+</div>
+
+<h2>WordPress side — the events that matter</h2>
+
+<table>
+<thead><tr><th style="width:13rem">Hook</th><th>Fire tags</th><th>Watch out for</th></tr></thead>
+<tbody>
+<tr><td><code>save_post</code></td><td><code>node:{id}</code>, <code>type:{type}</code></td>
+	<td>fires for autosaves and revisions too — bail on
+	<code>wp_is_post_autosave()</code>, <code>wp_is_post_revision()</code>, and on
+	<code>DOING_AUTOSAVE</code></td></tr>
+<tr><td><code>transition_post_status</code></td><td>+ <code>uris</code></td>
+	<td>the reliable place to catch publish/unpublish, which changes the URI list</td></tr>
+<tr><td><code>post_updated</code></td><td>+ <code>uris</code> if the slug changed</td>
+	<td>compare <code>$post_before-&gt;post_name</code> with <code>$post_after-&gt;post_name</code></td></tr>
+<tr><td><code>trashed_post</code> / <code>untrashed_post</code></td>
+	<td><code>node:{id}</code>, <code>type:{type}</code>, <code>uris</code></td>
+	<td>a trashed node must stop 200-ing</td></tr>
+<tr><td><code>wp_update_nav_menu</code></td><td><code>menu:{location}</code></td>
+	<td>menus live in the layout — easy to forget entirely</td></tr>
+<tr><td><code>set_object_terms</code></td><td><code>term:*</code>, <code>type:{type}</code></td>
+	<td>fires per-term; debounce or the webhook storms</td></tr>
+<tr><td><code>updated_option</code></td><td><code>options</code></td>
+	<td>fires constantly — allowlist the options you actually render</td></tr>
+</tbody>
+</table>
+
+<h2>Wiring checklist</h2>
+
+<table>
+<thead><tr><th style="width:2rem"></th><th>Step</th></tr></thead>
+<tbody>
+<tr><td>☐</td><td><code>cacheComponents: true</code> in <code>next.config.ts</code></td></tr>
+<tr><td>☐</td><td>Split <code>getNodeByURI</code> into a cached public read and an uncached preview read</td></tr>
+<tr><td>☐</td><td><code>cacheLife</code> + <code>cacheTag</code> on every cached read — never rely on the implicit <code>default</code> profile</td></tr>
+<tr><td>☐</td><td>Archive / listing / menu reads carry type and term tags — and single-node reads do <em>not</em></td></tr>
+<tr><td>☐</td><td><code>getCachedBlockData</code> wraps the <code>getData</code> call on the Next side only — no <code>next/*</code> import ever reaches a block's <code>data.ts</code></td></tr>
+<tr><td>☐</td><td>Blocks return <code>cacheTags</code>; dev warning fires for any block that doesn't</td></tr>
+<tr><td>☐</td><td>Verified the WP editor bundle still builds and shows live draft data</td></tr>
+<tr><td>☐</td><td>Checked no block's <code>getData</code> reads <code>cookies()</code>/<code>headers()</code> — it would now throw under <code>next start</code></td></tr>
+<tr><td>☐</td><td><code>app/api/revalidate/route.ts</code> switched to POST + tags; drop the self-fetch warm-up</td></tr>
+<tr><td>☐</td><td>WP hooks guarded against autosaves and revisions</td></tr>
+<tr><td>☐</td><td>Verified with <code>NEXT_PRIVATE_DEBUG_CACHE=1 npm run start</code> — <em>not</em> <code>next dev</code></td></tr>
+<tr><td>☐</td><td>Verified preview still bypasses the cache after the split</td></tr>
+</tbody>
+</table>
+
+<footer class="lesson-footer">
+	<ul>
+		<li><a href="../lessons/0003-tags-that-match-wordpress.html">Lesson 3 — Tags That Match WordPress</a></li>
+		<li><a href="use-cache-cheatsheet.html">Cheat sheet</a> · <a href="glossary.html">Glossary</a></li>
+	</ul>
+	<p style="margin-top:1.5rem;font-size:0.86rem;color:var(--ink-faint)">
+	Next.js behaviour sourced from the 16.3 docs:
+	<a href="https://nextjs.org/docs/app/api-reference/functions/cacheTag"><code>cacheTag</code></a> ·
+	<a href="https://nextjs.org/docs/app/api-reference/functions/revalidateTag"><code>revalidateTag</code></a>.
+	The WordPress hook mapping is a proposed house pattern, not documentation — validate it on a
+	real site before it goes into the starter.</p>
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 5 — Proving It</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="masthead">
+	<p class="eyebrow">Lesson 5 · Next.js 16 Cache Components</p>
+	<h1>Proving It</h1>
+	<p class="subtitle">A cache that isn't working looks exactly like a cache that is. This lesson
+	is the feedback loop — and a cold check on whether the last four actually stuck.</p>
+</header>
+
+<h2>The one idea</h2>
+
+<p>Everything so far has been <em>design</em>: which bucket, which key, which tag, which mode.
+None of it is observable by reading the code. A missing <code>cacheTag</code>, a key that
+fragments per user, an entry that silently falls out of the static shell — all of them compile,
+all of them render the correct HTML, and all of them just quietly cost you money and TTFB.</p>
+
+<p>So the last skill is the loop: <strong>a way to ask the running system what it actually did.</strong></p>
+
+<h3>The loop, in order</h3>
+
+<pre><span class="fn">1 — build, and read what got prerendered</span><code>npm run build</code></pre>
+<p>The build is where you learn which routes produced a static shell and which didn't, and where
+prerender-time errors surface. Fix these first: everything downstream is meaningless if the shell
+isn't there.</p>
+
+<pre><span class="fn">2 — run the production server, because dev lies</span><code>NEXT_PRIVATE_DEBUG_CACHE=1 npm run start</code></pre>
+<p>This is the non-negotiable step. The <code>next-request-in-use-cache</code> error <em>"can pass
+<code>next build</code> and fail under <code>next start</code>"</em>, because on a dynamically
+rendered route it only surfaces when the route runs. <code>next dev</code> also has its own HMR
+hash in every cache key, so hit rates there tell you nothing. The env var makes the server log
+cache hits and misses.
+<a href="https://nextjs.org/docs/app/guides/incremental-static-regeneration#verifying-correct-production-behavior">(docs)</a></p>
+
+<pre><span class="fn">3 — ask the response what happened</span><code>curl -sI localhost:3000/some-page | grep -i 'x-nextjs'</code></pre>
+
+<table>
+<thead><tr><th style="width:11rem">Header</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>x-nextjs-cache: HIT</code></td><td>served from cache</td></tr>
+<tr><td><code>x-nextjs-cache: STALE</code></td><td>served from cache, revalidating in the background — what you should see right after a webhook fires</td></tr>
+<tr><td><code>x-nextjs-cache: MISS</code></td><td>not in cache, rendered fresh</td></tr>
+<tr><td><code>x-nextjs-cache: REVALIDATED</code></td><td>regenerated via on-demand revalidation</td></tr>
+<tr><td><code>x-nextjs-stale-time</code></td><td>the <code>stale</code> window being handed to the client router</td></tr>
+</tbody>
+</table>
+
+<p>This is the tight feedback loop: hit the page (<code>HIT</code>), fire your revalidate webhook,
+hit it again (<code>STALE</code>), hit it once more (<code>HIT</code>, with new content). If that
+three-step sequence behaves, your tag wiring is correct. If step two returns <code>MISS</code>,
+something expired instead of going stale — check for the deprecated one-argument
+<code>revalidateTag</code>.</p>
+
+<p>In development, console logs replayed from cached functions are prefixed with
+<code>Cache</code>, which is the cheapest way to see whether a function ran or was served.</p>
+
+<h2>Three things about your deployment</h2>
+
+<p>Flipping the flag changes more than caching, and two of these are specific to how Superstack
+ships.</p>
+
+<h3>1. PM2 cluster mode would silently break tag revalidation</h3>
+
+<p>The default cache is <strong>per-instance</strong>, and <em>"on-demand revalidation only
+invalidates the instance that receives the call."</em> Your <code>ecosystem.config.js.example</code>
+runs a single process, so you're fine today. The day someone adds <code>instances: 'max'</code> to
+scale it, a WordPress publish will invalidate one worker out of four and editors will report that
+"the cache clears sometimes." The fix is a shared cache handler — but the important part is
+knowing the failure mode exists, because nothing errors.</p>
+
+<h3>2. Node runtime only</h3>
+
+<p>Cache Components requires the Node.js runtime. Any route exporting the deprecated
+<code>runtime = 'edge'</code> has to be migrated first.</p>
+
+<h3>3. Client state now survives navigation</h3>
+
+<p>This one isn't caching at all, but it ships with the same flag: Cache Components uses React's
+<code>&lt;Activity&gt;</code> to keep the previous route mounted and hidden during client
+navigation, so component state is preserved when users navigate back and forth. Dropdowns,
+dialogs and form inputs that used to reset now don't. It will look like a bug in your components
+rather than a framework change — worth knowing before QA files it.</p>
+
+<div class="note">
+	<span class="label">A small win you already earned</span>
+	Superstack's <code>proxy.ts</code> rewrites locale paths, and the docs warn that Proxy doesn't
+	run for on-demand ISR requests, so path-based revalidation must target the <em>exact</em>
+	unrewritten path. Moving to tags sidesteps that class of bug entirely — one more reason the
+	tag scheme was the right call.
+</div>
+
+<h2>Practice: cold retrieval, all five lessons</h2>
+
+<p>These are deliberately mixed and out of order. Interleaving feels worse than blocked practice
+and produces better retention — if a question makes you pause, that pause <em>is</em> the
+learning, not a sign the lesson failed.</p>
+
+<div class="quiz" data-quiz>
+	<p class="quiz-intro">Seven questions, drawn from lessons 1 to 5.</p>
+
+	<ol class="quiz-questions" style="list-style:none;padding:0;margin:0">
+
+		<li class="quiz-q" data-answer="start">
+			<div class="quiz-prompt">
+				Your build passes. Which step reveals a <code>next-request-in-use-cache</code> error
+				that <code>next build</code> didn't catch?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="dev">Run next dev</button>
+				<button data-opt="start">Run next start</button>
+				<button data-opt="output">Read build output</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Run <code>next start</code>.</strong> On a dynamically rendered route the
+				error surfaces when the route <em>runs</em>, not when it builds. This is why "it
+				built fine" is never evidence that caching is correct.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="stale">
+			<div class="quiz-prompt">
+				You fire your WordPress webhook, then immediately request the page. Your tagging is
+				correct and you used <code>revalidateTag(tag, 'max')</code>. What should
+				<code>x-nextjs-cache</code> say?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="hit">HIT</button>
+				<button data-opt="stale">STALE</button>
+				<button data-opt="revalidated">REVALIDATED</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>STALE</strong> — served from cache while revalidating in the background,
+				which is exactly what stale-while-revalidate means. A <code>MISS</code> here would
+				suggest the entry was expired outright rather than marked stale: check for the
+				deprecated one-argument form.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="yes">
+			<div class="quiz-prompt">
+				A cached function is defined inside a component and references <code>lang</code>
+				from the enclosing scope, but doesn't take it as a parameter. Is <code>lang</code>
+				part of the cache key?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="yes">Yes, silently captured</button>
+				<button data-opt="no">No, parameters only</button>
+				<button data-opt="await">Only when awaited</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Yes, silently captured.</strong> Closed-over variables are bound as
+				arguments and join the key. This is why cached functions belong at module scope,
+				where the signature is the whole truth.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="different">
+			<div class="quiz-prompt">
+				A post's own page and the archive that lists it. What tags do their cached reads
+				carry?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="node">Node tag only</button>
+				<button data-opt="type">Type tag only</button>
+				<button data-opt="different">Different tags each</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Different tags each.</strong> The single page depends on one post
+				(<code>node:123</code>); the archive depends on the collection
+				(<code>type:post</code>). The webhook fires both. Putting the type tag on single
+				pages is the mistake that makes one typo fix invalidate every post.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="reexec">
+			<div class="quiz-prompt">
+				Draft Mode is on. A cached menu three levels up in the layout, unrelated to the
+				previewed post.
+			</div>
+			<div class="quiz-options">
+				<button data-opt="reexec">Re-executes, nothing saved</button>
+				<button data-opt="cached">Serves cached copy</button>
+				<button data-opt="throws">Throws an error</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Re-executes, nothing saved.</strong> Draft Mode is a master switch over the
+				whole request, not a hole around draft content. This is the source of "preview is
+				slow" reports.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="leave">
+			<div class="quiz-prompt">
+				<code>import configs from '@/configs.json'</code>, rendered in a header component.
+			</div>
+			<div class="quiz-options">
+				<button data-opt="cache">Cache it</button>
+				<button data-opt="stream">Stream it</button>
+				<button data-opt="leave">Leave it</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Leave it.</strong> A module import is resolved at build time and is already
+				in the shell. Reaching for <code>use cache</code> on predictable work is the most
+				common over-engineering in this model.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="one">
+			<div class="quiz-prompt">
+				Someone sets <code>instances: 'max'</code> in PM2. WordPress fires a publish
+				webhook at your revalidate route. What happens?
+			</div>
+			<div class="quiz-options">
+				<button data-opt="all">All instances invalidated</button>
+				<button data-opt="one">One instance invalidated</button>
+				<button data-opt="error">The request errors</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>One instance invalidated.</strong> The default cache is per-instance, and
+				nothing errors — editors just see updates land intermittently depending on which
+				worker serves them. A shared cache handler is the fix; knowing the failure mode is
+				the point.
+			</div>
+		</li>
+
+	</ol>
+	<div class="quiz-score"></div>
+</div>
+
+<div class="recall">
+	<h3>The real test is in three days</h3>
+	<p>Scoring well just now measures <em>fluency</em> — retrieval while the material is still
+	warm. Storage strength is what survives a gap. So the genuinely useful version of this quiz is
+	the one you take cold, days from now, without rereading anything first.</p>
+	<details>
+		<summary>How to run the cold check</summary>
+		<p>Come back to this page in three or four days and answer all seven again before reading
+		any feedback. Anything you miss points at the lesson to revisit — the questions map
+		1:1 onto <a href="0001-the-three-buckets.html">L1</a>,
+		<a href="0002-what-the-key-costs.html">L2</a>,
+		<a href="0003-tags-that-match-wordpress.html">L3</a>,
+		<a href="0004-draft-mode-is-a-master-switch.html">L4</a> and this one.</p>
+		<p>Better still: do the cold check <em>after</em> you've flipped the flag on a branch.
+		Questions you got right in theory and wrong in practice are the most valuable signal
+		available.</p>
+	</details>
+</div>
+
+<footer class="lesson-footer">
+	<h3>Read this next (primary source)</h3>
+	<p><a href="https://nextjs.org/docs/app/guides/migrating-to-cache-components">Next.js Docs —
+	Migrating to Cache Components</a>. You've earned it: it's the one page that assumes everything
+	the last five lessons taught, and it's the checklist for the branch you're about to open.</p>
+
+	<h3>In this workspace</h3>
+	<ul>
+		<li><a href="../reference/wp-tag-scheme.html">Tag scheme + wiring checklist</a> — the
+		document to work from while migrating.</li>
+		<li><a href="../reference/use-cache-cheatsheet.html">Cheat sheet</a> ·
+		<a href="../reference/glossary.html">Glossary</a></li>
+	</ul>
+
+	<h3>This is the end of the knowledge arc</h3>
+	<p>Five lessons covered triage, keys, invalidation, preview, and verification — which is the
+	whole of what the docs can teach. There is no Lesson 6 worth writing, because what's missing
+	now isn't knowledge: it's the judgement that only comes from watching this run against a real
+	WordPress instance with real editors doing unreasonable things.</p>
+	<p>The <a href="../RESOURCES.md">Resources</a> file lists where that judgement lives —
+	<a href="https://github.com/vercel/next.js/discussions">Next.js GitHub Discussions</a> in
+	particular, where the maintainers answer Cache Components questions directly. When you hit
+	something the docs don't settle, that's the place to test your reading against theirs.</p>
+
+	<div class="ask-teacher">
+		<strong>Your teacher is one message away.</strong> The most useful thing you can send me
+		now is a build log. Flip <code>cacheComponents: true</code> on a branch, run the loop above,
+		and paste what breaks — that conversation will teach you more than a sixth lesson would.
+	</div>
+</footer>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

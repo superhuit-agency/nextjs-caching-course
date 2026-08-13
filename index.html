@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caching in Next.js 16 — a short course</title>
+<meta name="description" content="Five lessons on Next.js 16 Cache Components, written for headless WordPress: use cache, cache keys, tag-based invalidation, Draft Mode, and how to verify any of it works.">
+<link rel="stylesheet" href="assets/course.css">
+</head>
+<body>
+
+<header class="masthead">
+	<p class="eyebrow">superhuit · internal course</p>
+	<h1>Caching in Next.js 16</h1>
+	<p class="subtitle">Five short lessons on Cache Components — <code>use cache</code>, cache
+	keys, tag-based invalidation, Draft Mode, and how to prove any of it actually works — written
+	against a headless WordPress stack.</p>
+</header>
+
+<h2>Why this exists</h2>
+
+<p>Next.js 16 replaced the caching model wholesale. A route is no longer static <em>or</em>
+dynamic: it's a prerendered shell with dynamic holes, and you declare which is which. Most of the
+writing about <code>use cache</code> online describes the Next 15 canary API and is wrong in the
+details, so everything here is sourced from the current documentation and cited inline.</p>
+
+<p>The worked example throughout is headless WordPress + WPGraphQL — caching CMS content
+effectively forever and invalidating it precisely when an editor hits Publish. The reasoning
+transfers to any CMS-backed Next.js app.</p>
+
+<h2>Lessons</h2>
+
+<p>Each is short by design and ends with a retrieval quiz. In order — later ones assume earlier
+ones.</p>
+
+<div class="bucket-grid">
+	<div class="bucket bucket--cached">
+		<h4><a href="lessons/0001-the-three-buckets.html">1 · The Three Buckets</a></h4>
+		<p>Every async read is cached, runtime, or predictable. Triage first — you can't choose a
+		lifetime for something that shouldn't be cached at all.</p>
+	</div>
+	<div class="bucket bucket--runtime">
+		<h4><a href="lessons/0002-what-the-key-costs.html">2 · What the Key Costs</a></h4>
+		<p>Cache entries are the product of distinct argument values. The signature you attach the
+		directive to decides your hit rate before you write any caching logic.</p>
+	</div>
+	<div class="bucket bucket--predictable">
+		<h4><a href="lessons/0003-tags-that-match-wordpress.html">3 · Tags That Match WordPress</a></h4>
+		<p>Cache forever, invalidate precisely. <code>cacheTag</code> declares what an entry
+		depends on; <code>revalidateTag</code> announces what changed.</p>
+	</div>
+	<div class="bucket bucket--cached">
+		<h4><a href="lessons/0004-draft-mode-is-a-master-switch.html">4 · Draft Mode Is a Master Switch</a></h4>
+		<p>Preview must never be cached, and Next.js guarantees that more totally than you'd
+		expect. That guarantee has a bill attached.</p>
+	</div>
+	<div class="bucket bucket--runtime">
+		<h4><a href="lessons/0005-proving-it.html">5 · Proving It</a></h4>
+		<p>A broken cache looks exactly like a working one. The verification loop, the deployment
+		traps, and a cold retrieval quiz across all five lessons.</p>
+	</div>
+</div>
+
+<h2>Reference</h2>
+
+<p>The lessons are read once. These are the pages to keep open while writing code — and they
+print well.</p>
+
+<table>
+<thead><tr><th style="width:14rem">Document</th><th>What's in it</th></tr></thead>
+<tbody>
+<tr>
+	<td><a href="reference/glossary.html"><strong>Glossary</strong></a></td>
+	<td>Static shell, App Shell, dynamic hole, RSC payload, runtime API, and the
+	<code>stale</code>/<code>revalidate</code>/<code>expire</code> distinction, plus the full
+	<code>cacheLife</code> profile table.</td>
+</tr>
+<tr>
+	<td><a href="reference/use-cache-cheatsheet.html"><strong><code>use cache</code> cheat sheet</strong></a></td>
+	<td>Directive placement, cache key composition, the serializable/unsupported type tables, and
+	every constraint — request APIs, Draft Mode, <code>React.cache</code> isolation, nesting
+	rules, build hangs.</td>
+</tr>
+<tr>
+	<td><a href="reference/wp-tag-scheme.html"><strong>WordPress tag scheme</strong></a></td>
+	<td>A proposed tag namespace for headless WP, the WordPress hook → tag mapping, the block
+	caching pattern for dual-bundle <code>data.ts</code> modules, and a migration checklist.</td>
+</tr>
+</tbody>
+</table>
+
+<div class="note">
+	<span class="label">Status</span>
+	The Next.js behaviour described here is cited from the official docs throughout. The
+	<em>WordPress tag scheme is a proposal</em> — a house pattern we're validating on a real site
+	before it goes into the starter. Treat it as a design under review, not documentation.
+</div>
+
+<h2>Related work</h2>
+
+<ul>
+	<li><a href="https://github.com/superhuit-agency/superstack/issues/141">superstack#141</a> —
+	migrating the starter to Cache Components.</li>
+	<li><a href="https://github.com/superhuit-agency/nextjs-revalidate/issues/81">nextjs-revalidate#81</a>
+	— the matching v2 breaking change, replacing path-based revalidation with a tag-oriented
+	payload.</li>
+</ul>
+
+<footer class="lesson-footer">
+	<h3>Primary sources</h3>
+	<p>Everything here is grounded in the Next.js documentation, cited inline lesson by lesson.
+	The best entry points are
+	<a href="https://nextjs.org/docs/app/getting-started/caching">Caching</a>,
+	<a href="https://nextjs.org/docs/app/api-reference/directives/use-cache"><code>use cache</code></a>
+	and
+	<a href="https://nextjs.org/docs/app/guides/migrating-to-cache-components">Migrating to Cache
+	Components</a>. For questions the docs don't settle,
+	<a href="https://github.com/vercel/next.js/discussions">Next.js GitHub Discussions</a> is where
+	the maintainers answer directly.</p>
+</footer>
+
+</body>
+</html>

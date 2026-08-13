@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 2 — What the Key Costs</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="masthead">
+	<p class="eyebrow">Lesson 2 · Next.js 16 Cache Components</p>
+	<h1>What the Key Costs</h1>
+	<p class="subtitle">A cache is only as good as its hit rate, and the hit rate is decided by the
+	function signature. Every argument is a decision about how many cache entries you are about to
+	create.</p>
+</header>
+
+<h2>The one idea</h2>
+
+<p>When you write <code>'use cache'</code>, Next.js builds a key from four things: the
+<strong>build ID</strong>, a hash of the <strong>function's identity</strong> (its location and
+signature), its <strong>serialized arguments</strong>, and — in dev only — an HMR hash.
+<a href="https://nextjs.org/docs/app/api-reference/directives/use-cache#cache-keys">(docs)</a></p>
+
+<p>The arguments are the part you control, and the consequence is arithmetic:
+<strong>the number of distinct entries is the product of the distinct values of every
+argument.</strong> One boolean doubles your entry count. Two booleans quadruple it. An argument
+that is unique per user gives you a cache with a hit rate of approximately zero — a cache that
+costs storage and buys nothing.</p>
+
+<p>So the skill in this lesson is not "add the directive." It is <em>choosing the signature you
+put the directive on</em>.</p>
+
+<h2>Superstack's read layer, honestly assessed</h2>
+
+<p>Here is the real signature from <code>next/src/lib/get-node-by-uri.ts</code>:</p>
+
+<pre><span class="fn">next/src/lib/get-node-by-uri.ts</span><code>export default async function getNodeByURI(
+  uri: string,
+  preview: boolean,
+  <span class="hl">auth: AuthType,</span>
+  previewDraft: boolean,
+  blockEnrichment = true,
+  routePage = 1,
+  lang: string | null = null
+)</code></pre>
+
+<p>Put <code>'use cache'</code> at the top of that function and every one of those seven
+parameters joins the key. Walk it:</p>
+
+<table>
+<thead><tr><th style="width:9rem">Parameter</th><th>Effect on the key</th></tr></thead>
+<tbody>
+<tr><td><code>uri</code></td><td>Legitimate. One entry per page — that's the point.</td></tr>
+<tr><td><code>lang</code></td><td>Legitimate. One entry per language.</td></tr>
+<tr><td><code>routePage</code></td><td>Legitimate. Pagination genuinely produces different output.</td></tr>
+<tr><td><code>preview</code>, <code>previewDraft</code></td><td>Doubles, then quadruples the entry
+count — to cache something that <em>must never be cached</em>. Preview exists precisely to bypass
+the cache.</td></tr>
+<tr><td><code>blockEnrichment</code></td><td>Doubles it again, for an internal implementation
+toggle that has nothing to do with content identity.</td></tr>
+<tr><td><code>auth</code></td><td><strong>The real problem.</strong> A per-user bearer token in
+the cache key. It's a plain object, so nothing throws — you just get one cache entry per token, a
+hit rate near zero, and a cache full of authenticated responses.</td></tr>
+</tbody>
+</table>
+
+<div class="note">
+	<span class="label">The move</span>
+	Don't cache this function. <strong>Split it.</strong> The cacheable read is the narrow, public
+	one — <code>(uri, lang, routePage)</code>, no auth, no preview. The preview path keeps the
+	token and stays uncached behind a <code>&lt;Suspense&gt;</code> boundary. A function that mixes
+	cacheable and per-request inputs is telling you it is two functions.
+</div>
+
+<pre><span class="fn">the shape to aim for</span><code><span class="cm">// Cached: public content only. Three arguments, all content identity.</span>
+async function getPublicNode(uri: string, lang: string | null, routePage: number) {
+  <span class="hl">'use cache'</span>
+  cacheLife('max')
+  cacheTag(`node:${lang ?? 'x'}:${uri}`)
+  return fetchNode({ uri, lang, routePage })
+}
+
+<span class="cm">// Uncached: preview reads a token per request. Never cached, by design.</span>
+async function getPreviewNode(uri: string, auth: AuthType, lang: string | null) {
+  return fetchNode({ uri, lang, auth, preview: true })
+}</code></pre>
+
+<h2>The rule that catches everyone</h2>
+
+<p>Arguments are the visible half of the key. The invisible half is <strong>closures</strong>:</p>
+
+<pre><span class="fn">from the Next.js docs</span><code>async function Component({ userId }: { userId: string }) {
+  const getData = async (filter: string) =&gt; {
+    'use cache'
+    <span class="cm">// Cache key includes both userId (from closure) and filter (argument)</span>
+    return fetch(`/api/users/${<span class="hl">userId</span>}/data?filter=${filter}`)
+  }
+  return getData('active')
+}</code></pre>
+
+<p><em>"When a cached function references variables from outer scopes, those variables are
+automatically captured and bound as arguments, making them part of the cache key."</em>
+<a href="https://nextjs.org/docs/app/api-reference/directives/use-cache#cache-keys">(docs)</a>
+This is what makes cache keys hard to eyeball: a cached function defined inside a component may
+have a far wider key than its parameter list suggests. Prefer defining cached functions at module
+scope, where the signature is the whole truth.</p>
+
+<h3>Two hard limits</h3>
+
+<p><strong>Serialization.</strong> Arguments use React Server Component serialization: primitives,
+plain objects, arrays, Dates, Maps, Sets, TypedArrays. <em>Not</em> class instances, functions,
+symbols, or <code>URL</code> instances. Return values are more permissive and may include JSX.
+WPGraphQL responses are plain JSON, so you're mostly safe — the risk is enriched block props that
+carry something non-plain.
+<a href="https://nextjs.org/docs/app/api-reference/directives/use-cache#serialization">(docs)</a></p>
+
+<p><strong>Pass-through.</strong> You <em>may</em> accept a non-serializable value if you never
+introspect it — render <code>children</code>, forward a Server Action — you just can't read or
+call it. That's how cached UI wraps dynamic content.</p>
+
+<h2>Practice: what happens when this ships?</h2>
+
+<div class="quiz" data-quiz>
+	<p class="quiz-intro">Three verdicts. <strong>Caches fine</strong> — one shared entry, working
+	as intended. <strong>Splits keys</strong> — it runs, but fragments into far more entries than
+	the author expected, so the hit rate collapses. <strong>Throws hard</strong> — it errors.</p>
+
+	<ol class="quiz-questions" style="list-style:none;padding:0;margin:0">
+
+		<li class="quiz-q" data-answer="fine">
+			<div class="quiz-prompt">
+				<pre><code>export default async function getAllURIs() {
+  'use cache'
+  cacheLife('max')
+  const nodeCounts = await fetchAPI(`query nodeCounts { ... }`)
+  ...
+}</code></pre>
+				No parameters, module scope, closes over only the imported
+				<code>configs</code> and the module-level <code>POST_TYPES</code> array.
+			</div>
+			<div class="quiz-options">
+				<button data-opt="fine">Caches fine</button>
+				<button data-opt="splits">Splits keys</button>
+				<button data-opt="throws">Throws hard</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Caches fine.</strong> Zero arguments means exactly one entry per build —
+				the best possible hit rate. Module-scope constants are build-time constants, not
+				captured runtime values. This is the single easiest win in the whole repo.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="splits">
+			<div class="quiz-prompt">
+				<pre><code>export default async function getNodeByURI(
+  uri, preview, auth, previewDraft, blockEnrichment, routePage, lang
+) {
+  'use cache'
+  ...
+}</code></pre>
+				Called on every page render, with <code>auth</code> carrying the visitor's bearer
+				token when one exists.
+			</div>
+			<div class="quiz-options">
+				<button data-opt="fine">Caches fine</button>
+				<button data-opt="splits">Splits keys</button>
+				<button data-opt="throws">Throws hard</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Splits keys.</strong> And this is the dangerous verdict, because nothing
+				complains. <code>auth</code> is a plain object, so it serializes happily — it just
+				becomes part of the key, giving you one entry per token, plus a ×8 multiplier from
+				the three booleans. Split the function instead.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="throws">
+			<div class="quiz-prompt">
+				<pre><code>async function getMenu(lang: string) {
+  'use cache'
+  const token = await getAuthToken()   <span class="cm">// this helper calls cookies()</span>
+  return fetchAPI(menuQuery, { variables: { lang } })
+}</code></pre>
+			</div>
+			<div class="quiz-options">
+				<button data-opt="fine">Caches fine</button>
+				<button data-opt="splits">Splits keys</button>
+				<button data-opt="throws">Throws hard</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Throws hard</strong> — <code>next-request-in-use-cache</code>. The
+				restriction follows the call stack, so a helper that reads <code>cookies()</code>
+				fails exactly as if you'd called it directly. The nasty part: on a dynamically
+				rendered route this surfaces when the route <em>runs</em>, so it can pass
+				<code>next build</code> and fail under <code>next start</code>.
+				<a href="https://nextjs.org/docs/app/api-reference/directives/use-cache#request-time-apis">(docs)</a>
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="splits">
+			<div class="quiz-prompt">
+				<pre><code>export default async function Page({ params }) {
+  const { uri, lang } = await params
+  const routePage = getPageFromUri(uri)
+
+  const load = async (slug: string) =&gt; {
+    'use cache'
+    return fetchNode({ slug, <span class="hl">lang</span>, <span class="hl">routePage</span> })
+  }
+  return &lt;Article node={await load(uri)} /&gt;
+}</code></pre>
+				The author believes the key is just <code>slug</code>.
+			</div>
+			<div class="quiz-options">
+				<button data-opt="fine">Caches fine</button>
+				<button data-opt="splits">Splits keys</button>
+				<button data-opt="throws">Throws hard</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Splits keys.</strong> <code>lang</code> and <code>routePage</code> are
+				captured from the enclosing scope and bound as arguments, so the real key is
+				<code>(slug, lang, routePage)</code>. Here the extra entries happen to be
+				<em>correct</em> — but the author can no longer predict their own cache. Define
+				cached functions at module scope so the signature is the whole truth.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="throws">
+			<div class="quiz-prompt">
+				<pre><code>async function getFeed(endpoint: URL) {
+  'use cache'
+  return fetchAPI(feedQuery, { endpoint: endpoint.toString() })
+}
+
+getFeed(new URL(process.env.WORDPRESS_URL))</code></pre>
+			</div>
+			<div class="quiz-options">
+				<button data-opt="fine">Caches fine</button>
+				<button data-opt="splits">Splits keys</button>
+				<button data-opt="throws">Throws hard</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Throws hard.</strong> <code>URL</code> instances are explicitly on the
+				unsupported list, alongside class instances, functions, symbols and WeakMaps —
+				the argument can't be serialized into a key. Pass the string. The same trap waits
+				for any ORM model or wrapper class you hand to a cached function.
+			</div>
+		</li>
+
+		<li class="quiz-q" data-answer="fine">
+			<div class="quiz-prompt">
+				<pre><code>async function CachedTemplate({ header, children }) {
+  'use cache'
+  const nav = await getNav()
+  return &lt;div&gt;{header}&lt;Nav data={nav} /&gt;{children}&lt;/div&gt;
+}
+
+&lt;CachedTemplate header={&lt;h1&gt;Home&lt;/h1&gt;}&gt;
+  &lt;PersonalisedBlock cookies={...} /&gt;
+&lt;/CachedTemplate&gt;</code></pre>
+			</div>
+			<div class="quiz-options">
+				<button data-opt="fine">Caches fine</button>
+				<button data-opt="splits">Splits keys</button>
+				<button data-opt="throws">Throws hard</button>
+			</div>
+			<div class="quiz-feedback">
+				<strong>Caches fine.</strong> This is the pass-through pattern. <code>header</code>
+				and <code>children</code> are rendered but never read, so they don't affect the
+				cache entry — meaning genuinely dynamic content can sit inside cached UI. Introspect
+				either one and it stops working.
+				<a href="https://nextjs.org/docs/app/api-reference/directives/use-cache#interleaving">(docs)</a>
+			</div>
+		</li>
+
+	</ol>
+	<div class="quiz-score"></div>
+</div>
+
+<div class="recall">
+	<h3>Retrieval, no peeking</h3>
+	<p>From memory: <strong>(a)</strong> name the four ingredients of a cache key;
+	<strong>(b)</strong> explain why adding a boolean parameter to a cached function is never free;
+	<strong>(c)</strong> state the rule about variables from enclosing scopes.</p>
+	<details>
+		<summary>Check yourself</summary>
+		<p><strong>(a)</strong> Build ID (or <code>deploymentId</code>) · a hash of the function's
+		identity · the serialized arguments · an HMR hash in dev only.</p>
+		<p><strong>(b)</strong> Entries are the product of distinct argument values, so a boolean
+		doubles the number of entries — halving the traffic that lands on any one of them.</p>
+		<p><strong>(c)</strong> Closed-over variables are captured and bound as arguments, so they
+		join the key even though they never appear in the parameter list.</p>
+	</details>
+</div>
+
+<footer class="lesson-footer">
+	<h3>Read this next (primary source)</h3>
+	<p><a href="https://nextjs.org/docs/app/api-reference/directives/use-cache#cache-keys">Next.js
+	Docs — <code>use cache</code>: Cache keys → Serialization → Constraints</a>. Three short
+	consecutive sections; they are the authoritative version of this entire lesson, and the
+	Constraints section previews the Draft Mode behaviour that will matter a lot for Superstack's
+	preview flow.</p>
+
+	<h3>In this workspace</h3>
+	<ul>
+		<li><a href="0001-the-three-buckets.html">← Lesson 1: The Three Buckets</a></li>
+		<li><a href="../reference/use-cache-cheatsheet.html">Reference — <code>use cache</code>
+		cheat sheet</a>: placement, key composition, the serializable/unsupported tables, and the
+		constraint list. This is the page to keep open while you write code.</li>
+		<li><a href="../reference/glossary.html">Reference — Glossary</a></li>
+	</ul>
+
+	<h3>Coming next</h3>
+	<p>Lesson 3 takes the split you just designed and makes it invalidatable: the
+	<code>cacheTag</code> naming scheme for WordPress nodes, and why a <code>save_post</code> hook
+	should call <code>revalidateTag</code> from a Route Handler rather than
+	<code>updateTag</code>.</p>
+
+	<div class="ask-teacher">
+		<strong>Your teacher is one message away.</strong> The obvious follow-up is: <em>"fine, so
+		what does the split actually look like in <code>get-node-by-uri.ts</code>?"</em> — ask, and
+		we'll write it against the real file. Question 2's verdict is also worth arguing with if
+		it doesn't sit right; that argument is where the model gets durable.
+	</div>
+</footer>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

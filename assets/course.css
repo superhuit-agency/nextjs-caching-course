@@ -1,0 +1,380 @@
+/* ============================================================
+   course.css — shared stylesheet for the Next.js Cache Components
+   teaching workspace. Every lesson and reference doc links this.
+   Tufte-ish: generous measure, serif prose, marginal notes,
+   restrained colour used only to carry meaning.
+   ============================================================ */
+
+:root {
+	--ink: #14110e;
+	--ink-soft: #55504a;
+	--ink-faint: #8b857d;
+	--paper: #fffdf9;
+	--rule: #e2ddd3;
+	--rule-soft: #efebe3;
+
+	/* Semantic colours — these three encode the whole course.
+	   cached = amber, runtime = blue, predictable = green. */
+	--cached: #a86a12;
+	--cached-bg: #fdf3e1;
+	--runtime: #1f6f9c;
+	--runtime-bg: #e7f2f9;
+	--predictable: #3f7a41;
+	--predictable-bg: #eaf4ea;
+	--wrong: #a8322a;
+	--wrong-bg: #fbecea;
+
+	--serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+	--sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+	--mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--ink: #eceae5;
+		--ink-soft: #b3aea6;
+		--ink-faint: #837d74;
+		--paper: #161513;
+		--rule: #33302b;
+		--rule-soft: #26241f;
+		--cached: #e0a94e;
+		--cached-bg: #2c2417;
+		--runtime: #6fb6dd;
+		--runtime-bg: #16262f;
+		--predictable: #7fbb80;
+		--predictable-bg: #17251a;
+		--wrong: #e0796e;
+		--wrong-bg: #2d1a18;
+	}
+}
+
+* { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+	margin: 0 auto;
+	padding: 4rem 2rem 8rem;
+	max-width: 46rem;
+	background: var(--paper);
+	color: var(--ink);
+	font-family: var(--serif);
+	font-size: 1.0625rem;
+	line-height: 1.62;
+	font-kerning: normal;
+	text-rendering: optimizeLegibility;
+}
+
+/* ---------- masthead ---------- */
+
+.masthead {
+	margin-bottom: 3.5rem;
+	padding-bottom: 1.25rem;
+	border-bottom: 1px solid var(--rule);
+}
+
+.masthead .eyebrow,
+.eyebrow {
+	font-family: var(--sans);
+	font-size: 0.7rem;
+	font-weight: 600;
+	letter-spacing: 0.13em;
+	text-transform: uppercase;
+	color: var(--ink-faint);
+	margin: 0 0 0.75rem;
+}
+
+h1 {
+	font-size: 2.15rem;
+	line-height: 1.15;
+	font-weight: 600;
+	letter-spacing: -0.015em;
+	margin: 0 0 0.6rem;
+}
+
+.subtitle {
+	margin: 0;
+	font-size: 1.15rem;
+	font-style: italic;
+	color: var(--ink-soft);
+}
+
+h2 {
+	margin: 3rem 0 0.9rem;
+	font-size: 1.4rem;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	line-height: 1.25;
+}
+
+h3 {
+	margin: 2rem 0 0.6rem;
+	font-size: 1.08rem;
+	font-weight: 600;
+	font-family: var(--sans);
+}
+
+p { margin: 0 0 1.15rem; }
+
+a {
+	color: inherit;
+	text-decoration-color: var(--ink-faint);
+	text-underline-offset: 0.18em;
+	text-decoration-thickness: 1px;
+}
+a:hover { text-decoration-color: currentColor; }
+
+strong { font-weight: 600; }
+
+/* ---------- code ---------- */
+
+code {
+	font-family: var(--mono);
+	font-size: 0.855em;
+	background: var(--rule-soft);
+	padding: 0.1em 0.34em;
+	border-radius: 3px;
+	white-space: nowrap;
+}
+
+pre {
+	margin: 1.4rem 0;
+	padding: 1rem 1.15rem;
+	background: var(--rule-soft);
+	border-left: 3px solid var(--rule);
+	border-radius: 2px;
+	overflow-x: auto;
+	font-size: 0.82rem;
+	line-height: 1.55;
+}
+pre code {
+	background: none;
+	padding: 0;
+	font-size: inherit;
+	white-space: pre;
+}
+pre .fn {
+	display: block;
+	margin-bottom: 0.6rem;
+	font-family: var(--sans);
+	font-size: 0.7rem;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--ink-faint);
+}
+pre .hl { color: var(--cached); font-weight: 600; }
+pre .cm { color: var(--ink-faint); font-style: italic; }
+
+/* ---------- marginal / aside notes ---------- */
+
+.note {
+	margin: 1.4rem 0;
+	padding: 0.85rem 1.1rem;
+	border-left: 2px solid var(--rule);
+	font-size: 0.94rem;
+	color: var(--ink-soft);
+}
+.note .label {
+	font-family: var(--sans);
+	font-size: 0.68rem;
+	font-weight: 600;
+	letter-spacing: 0.11em;
+	text-transform: uppercase;
+	color: var(--ink-faint);
+	display: block;
+	margin-bottom: 0.3rem;
+}
+
+/* ---------- the three buckets ---------- */
+
+.bucket-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+	gap: 0.9rem;
+	margin: 1.75rem 0;
+}
+
+.bucket {
+	padding: 1rem 1.1rem;
+	border-radius: 4px;
+	border: 1px solid var(--rule);
+	font-size: 0.92rem;
+	line-height: 1.5;
+}
+.bucket h4 {
+	margin: 0 0 0.45rem;
+	font-family: var(--mono);
+	font-size: 0.85rem;
+	font-weight: 600;
+}
+.bucket p { margin: 0 0 0.5rem; }
+.bucket p:last-child { margin: 0; }
+.bucket .tell {
+	font-family: var(--sans);
+	font-size: 0.74rem;
+	color: var(--ink-faint);
+	letter-spacing: 0.02em;
+}
+
+.bucket--cached { background: var(--cached-bg); border-color: var(--cached); }
+.bucket--cached h4 { color: var(--cached); }
+.bucket--runtime { background: var(--runtime-bg); border-color: var(--runtime); }
+.bucket--runtime h4 { color: var(--runtime); }
+.bucket--predictable { background: var(--predictable-bg); border-color: var(--predictable); }
+.bucket--predictable h4 { color: var(--predictable); }
+
+/* ---------- tables ---------- */
+
+table {
+	width: 100%;
+	border-collapse: collapse;
+	margin: 1.5rem 0;
+	font-family: var(--sans);
+	font-size: 0.86rem;
+}
+th, td {
+	text-align: left;
+	padding: 0.5rem 0.7rem 0.5rem 0;
+	border-bottom: 1px solid var(--rule-soft);
+	vertical-align: top;
+}
+th {
+	font-weight: 600;
+	font-size: 0.72rem;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--ink-faint);
+	border-bottom-color: var(--rule);
+}
+.table-scroll { overflow-x: auto; }
+
+/* ---------- quiz widget (see quiz.js) ---------- */
+
+.quiz {
+	margin: 2rem 0;
+	padding: 1.5rem 1.6rem;
+	border: 1px solid var(--rule);
+	border-radius: 5px;
+	background: var(--rule-soft);
+}
+.quiz > h3 { margin-top: 0; }
+.quiz-intro { font-size: 0.94rem; color: var(--ink-soft); margin-bottom: 1.5rem; }
+
+.quiz-q {
+	padding: 1.15rem 0;
+	border-top: 1px solid var(--rule);
+}
+.quiz-q:first-of-type { border-top: none; padding-top: 0; }
+
+.quiz-prompt { margin-bottom: 0.85rem; font-size: 0.98rem; }
+.quiz-prompt pre { margin: 0.7rem 0 0; background: var(--paper); }
+
+.quiz-options {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+}
+.quiz-options button {
+	flex: 1 1 7rem;
+	padding: 0.5rem 0.7rem;
+	font-family: var(--mono);
+	font-size: 0.82rem;
+	color: var(--ink);
+	background: var(--paper);
+	border: 1px solid var(--rule);
+	border-radius: 4px;
+	cursor: pointer;
+	transition: background 0.12s, border-color 0.12s;
+}
+.quiz-options button:hover:not(:disabled) { border-color: var(--ink-faint); }
+.quiz-options button:disabled { cursor: default; opacity: 0.55; }
+.quiz-options button.is-correct {
+	opacity: 1;
+	background: var(--predictable-bg);
+	border-color: var(--predictable);
+	color: var(--predictable);
+	font-weight: 600;
+}
+.quiz-options button.is-wrong {
+	opacity: 1;
+	background: var(--wrong-bg);
+	border-color: var(--wrong);
+	color: var(--wrong);
+}
+
+.quiz-feedback {
+	display: none;
+	margin-top: 0.85rem;
+	padding-left: 0.85rem;
+	border-left: 2px solid var(--rule);
+	font-size: 0.92rem;
+	color: var(--ink-soft);
+}
+.quiz-feedback.is-shown { display: block; }
+
+.quiz-score {
+	margin-top: 1.4rem;
+	padding-top: 1rem;
+	border-top: 1px solid var(--rule);
+	font-family: var(--sans);
+	font-size: 0.82rem;
+	letter-spacing: 0.04em;
+	color: var(--ink-faint);
+}
+
+/* ---------- recall / free-retrieval blocks ---------- */
+
+.recall {
+	margin: 2rem 0;
+	padding: 1.3rem 1.5rem;
+	border: 1px dashed var(--rule);
+	border-radius: 5px;
+}
+.recall h3 { margin-top: 0; }
+.recall details { margin-top: 0.9rem; font-size: 0.94rem; }
+.recall summary {
+	cursor: pointer;
+	font-family: var(--sans);
+	font-size: 0.8rem;
+	font-weight: 600;
+	letter-spacing: 0.05em;
+	text-transform: uppercase;
+	color: var(--ink-faint);
+}
+.recall details[open] summary { margin-bottom: 0.7rem; }
+
+/* ---------- footer nav ---------- */
+
+.lesson-footer {
+	margin-top: 4rem;
+	padding-top: 1.4rem;
+	border-top: 1px solid var(--rule);
+	font-size: 0.94rem;
+	color: var(--ink-soft);
+}
+.lesson-footer h3 { margin-top: 1.6rem; }
+.lesson-footer ul { padding-left: 1.1rem; margin: 0.5rem 0 0; }
+.lesson-footer li { margin-bottom: 0.35rem; }
+
+.ask-teacher {
+	margin-top: 2rem;
+	padding: 1rem 1.2rem;
+	background: var(--rule-soft);
+	border-radius: 5px;
+	font-size: 0.94rem;
+	color: var(--ink-soft);
+}
+.ask-teacher strong { color: var(--ink); }
+
+@media print {
+	body { max-width: none; padding: 0; font-size: 10.5pt; color: #000; background: #fff; }
+	.quiz-options, .ask-teacher { display: none; }
+	.recall details { display: block; }
+	.recall details > summary { display: none; }
+	a { text-decoration: none; }
+}
+
+@media (max-width: 34rem) {
+	body { padding: 2.5rem 1.25rem 5rem; }
+	h1 { font-size: 1.75rem; }
+}
